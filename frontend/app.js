@@ -186,8 +186,26 @@ async function renderPanel() {
     <p>${(svc.data || []).map((s) => `${esc(s.name)} — ${money(s.price_cents)} · ${s.duration_min} min`).join("<br/>") || "Sem serviços."}</p>
     <p>${(brb.data || []).map((b) => esc(b.name)).join(", ") || "Sem barbeiros."}</p>
   </div>
+  <div class="card"><h2>Adicionar barbeiro</h2>
+    <label>Nome</label><input id="b-name" type="text" placeholder="Ex.: Carlos Silva" />
+    <label>Especialidade</label><input id="b-specialty" type="text" placeholder="Ex.: Corte Degradê" />
+    <label>Telefone / WhatsApp</label><input id="b-phone" type="tel" placeholder="Ex.: 18999999999" />
+    <label>Comissão (%)</label><input id="b-commission" type="number" min="0" max="100" step="1" value="40" />
+    <button id="b-add" type="button">Adicionar barbeiro</button>
+    <p class="muted small">Depois de adicionar, o barbeiro já aparece para o cliente na página de agendamento.</p>
+  </div>
   <button id="p-out3" type="button" class="ghost">Sair</button>`);
   document.getElementById("p-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
+  document.getElementById("b-add").onclick = async () => {
+    const name = document.getElementById("b-name").value.trim();
+    const specialty = document.getElementById("b-specialty").value.trim();
+    const phone = document.getElementById("b-phone").value.trim();
+    const commission = Number(document.getElementById("b-commission").value) || 40;
+    if (!name) return msg("Informe o nome do barbeiro.");
+    const { error } = await supabase.from("barbers").insert({ shop_id: shop.id, name, specialty, phone, commission_pct: commission });
+    if (error) return msg(esc(error.message));
+    renderPanel();
+  };
   document.getElementById("p-out3").onclick = () => supabase.auth.signOut().then(renderPanel);
 }
 
