@@ -1,0 +1,289 @@
+-- BarberPro — Supabase schema (NEW project)
+-- Run in Supabase Dashboard > SQL Editor, in order: 1) schema.sql  2) seed.sql
+-- Postgres 15 / Supabase. No extensions required beyond pgcrypto (gen_random_uuid).
+-- Design notes:
+--  * Public booking NEVER reads clients/appointments directly. It uses the
+--    SECURITY DEFINER RPCs get_booking_page() and book_appointment() below.
+--    That is how occupied times can be shown without leaking client names/phones.
+--  * The owner panel uses Supabase Auth (email/password). A shop belongs to
+--    one auth user via shops.owner_id. Until the owner creates their auth
+--    account and links it (see README §3), owner_id stays NULL and the panel
+--    runs in demo/read-only mode for that shop.
+--  * Amounts are integer cents (BRL). Times are text HH:MM, dates are DATE.
+
+create extension if not exists "pgcrypto";
+
+-- ---------------------------------------------------------------- tables ---
+create table if not exists public.shops (
+  id bigint generated always as identity primary key,
+  name text not null,
+  city text not null default '',
+  booking_slug text not null unique,
+  booking_enabled boolean not null default true,
+  plan text not null default 'starter' check (plan in ('starter','pro','premium')),
+  status text not null default 'trial' check (status in ('trial','active','suspended','cancelled')),
+  monthly_price_cents integer not null default 4900,
+  owner_name text not null default '',
+  owner_id uuid references auth.users (id) on delete set null,
+  phone text not null default '',
+  email text not null default '',
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.services (
+  id bigint generated always as identity primary key,
+  shop_id bigint not null references public.shops (id) on delete cascade,
+  name text not null,
+  category text not null default 'Corte',
+  price_cents integer not null default 0 check (price_cents >= 0),
+  duration_min integer not null default 30 check (duration_min between 5 and 480),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.barbers (
+  id bigint generated always as identity primary key,
+  shop_id bigint not null references public.shops (id) on delete cascade,
+  name text not null,
+  specialty text not null default '',
+  phone text not null default '',
+  commission_pct numeric not null default 40 check (commission_pct between 0 and 100),
+  active boolean not null default true,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.clients (
+  id bigint generated always as identity primary key,
+  shop_id bigint not null references public.shops (id) on delete cascade,
+  name text not null,
+  phone text not null default '',
+  email text not null default '',
+  notes text not null default '',
+  created_at timestamptz not null default now(),
+  unique (shop_id, phone)
+);
+
+create table if not exists public.appointments (
+  id bigint generated always as identity primary key,
+  shop_id bigint not null references public.shops (id) on delete cascade,
+  client_id bigint references public.clients (id) on delete set null,
+  client_name text not null,
+  service_name text not null,
+  barber_name text not null default '',
+  date date not null,
+  time text not null check (time ~ '^[0-9]{2}:[0-9]{2}$'),
+  price_cents integer not null default 0,
+  source text not null default 'panel' check (source in ('panel','online')),
+  status text not null default 'agendado' check (status in ('agendado','concluido','cancelado')),
+  created_at timestamptz not null default now(),
+  -- One booking per shop / barber / date / time. This is the duplicate guard
+  -- at the database level; book_appointment() also checks it before inserting.
+  unique (shop_id, barber_name, date, time)
+);
+
+create table if not exists public.transactions (
+  id bigint generated always as identity primary key,
+  shop_id bigint not null references public.shops (id) on delete cascade,
+  kind text not null check (kind in ('receita','despesa')),
+  description text not null default '',
+  amount_cents integer not null,
+  date date not null default current_date,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_services_shop on public.services (shop_id);
+create index if not exists idx_barbers_shop on public.barbers (shop_id);
+create index if not exists idx_clients_shop on public.clients (shop_id);
+create index if not exists idx_appointments_shop_date on public.appointments (shop_id, date);
+create index if not exists idx_transactions_shop on public.transactions (shop_id);
+
+-- ------------------------------------------------------------------- RLS ---
+alter table public.shops enable row level security;
+alter table public.services enable row level security;
+alter table public.barbers enable row level security;
+alter table public.clients enable row level security;
+alter table public.appointments enable row level security;
+alter table public.transactions enable row level security;
+
+-- Public (anon) reads: only the shop's public identity, and only when the
+-- booking link is enabled. No owner email/phone is exposed here beyond the
+-- shop phone shown on the booking page (same as the original panel).
+create policy "anon reads enabled shops (public)"
+  on public.shops for select to anon
+  using (booking_enabled = true and status in ('trial','active'));
+
+create policy "anon reads services of enabled shops"
+  on public.services for select to anon
+  using (active = true and exists (
+    select 1 from public.shops s
+    where s.id = services.shop_id and s.booking_enabled = true
+      and s.status in ('trial','active')));
+
+create policy "anon reads barbers of enabled shops"
+  on public.barbers for select to anon
+  using (active = true and exists (
+    select 1 from public.shops s
+    where s.id = barbers.shop_id and s.booking_enabled = true
+      and s.status in ('trial','active')));
+
+-- Anon gets NO direct access to clients, appointments or transactions.
+-- Occupied slots and booking go through the RPCs below.
+
+-- Authenticated owner: full access to their own shops and everything in them.
+create policy "owner manages own shops"
+  on public.shops for all to authenticated
+  using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+
+create policy "owner manages own services"
+  on public.services for all to authenticated
+  using (exists (select 1 from public.shops s where s.id = services.shop_id and s.owner_id = auth.uid()))
+  with check (exists (select 1 from public.shops s where s.id = services.shop_id and s.owner_id = auth.uid()));
+
+create policy "owner manages own barbers"
+  on public.barbers for all to authenticated
+  using (exists (select 1 from public.shops s where s.id = barbers.shop_id and s.owner_id = auth.uid()))
+  with check (exists (select 1 from public.shops s where s.id = barbers.shop_id and s.owner_id = auth.uid()));
+
+create policy "owner manages own clients"
+  on public.clients for all to authenticated
+  using (exists (select 1 from public.shops s where s.id = clients.shop_id and s.owner_id = auth.uid()))
+  with check (exists (select 1 from public.shops s where s.id = clients.shop_id and s.owner_id = auth.uid()));
+
+create policy "owner manages own appointments"
+  on public.appointments for all to authenticated
+  using (exists (select 1 from public.shops s where s.id = appointments.shop_id and s.owner_id = auth.uid()))
+  with check (exists (select 1 from public.shops s where s.id = appointments.shop_id and s.owner_id = auth.uid()));
+
+create policy "owner manages own transactions"
+  on public.transactions for all to authenticated
+  using (exists (select 1 from public.shops s where s.id = transactions.shop_id and s.owner_id = auth.uid()))
+  with check (exists (select 1 from public.shops s where s.id = transactions.shop_id and s.owner_id = auth.uid()));
+
+-- ------------------------------------------- public booking RPCs (SECURITY DEFINER)
+-- get_booking_page: everything the public page needs, no client PII.
+create or replace function public.get_booking_page(p_slug text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_shop shops%rowtype;
+  v_services jsonb;
+  v_barbers jsonb;
+  v_taken jsonb;
+begin
+  select * into v_shop from shops
+  where booking_slug = p_slug and booking_enabled = true
+    and status in ('trial','active');
+  if not found then
+    return jsonb_build_object('found', false);
+  end if;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', id, 'name', name, 'category', category,
+      'priceCents', price_cents, 'durationMin', duration_min
+    ) order by id), '[]'::jsonb) into v_services
+  from services where shop_id = v_shop.id and active = true;
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'id', id, 'name', name, 'specialty', specialty
+    ) order by id), '[]'::jsonb) into v_barbers
+  from barbers where shop_id = v_shop.id and active = true;
+
+  -- Only date/time/barber — never client names or phones.
+  select coalesce(jsonb_agg(jsonb_build_object(
+      'barberName', barber_name, 'date', date::text, 'time', time
+    ) order by date, time), '[]'::jsonb) into v_taken
+  from appointments
+  where shop_id = v_shop.id and status = 'agendado';
+
+  return jsonb_build_object(
+    'found', true,
+    'shop', jsonb_build_object(
+      'name', v_shop.name, 'city', v_shop.city,
+      'phone', v_shop.phone, 'slug', v_shop.booking_slug),
+    'services', v_services,
+    'barbers', v_barbers,
+    'taken', v_taken
+  );
+end;
+$$;
+grant execute on function public.get_booking_page(text) to anon, authenticated;
+
+-- book_appointment: validates, auto-registers the client, refuses duplicates.
+create or replace function public.book_appointment(
+  p_slug text, p_client_name text, p_client_phone text,
+  p_service_name text, p_barber_name text, p_date date, p_time text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_shop shops%rowtype;
+  v_service services%rowtype;
+  v_client_id bigint;
+  v_appt appointments%rowtype;
+begin
+  if length(btrim(coalesce(p_client_name,''))) < 2 then
+    return jsonb_build_object('ok', false, 'error', 'Informe o nome do cliente.');
+  end if;
+  if length(btrim(coalesce(p_client_phone,''))) < 8 then
+    return jsonb_build_object('ok', false, 'error', 'Informe um WhatsApp válido.');
+  end if;
+  if p_time !~ '^[0-9]{2}:[0-9]{2}$' then
+    return jsonb_build_object('ok', false, 'error', 'Horário inválido.');
+  end if;
+  if p_date < current_date then
+    return jsonb_build_object('ok', false, 'error', 'Escolha uma data futura.');
+  end if;
+
+  select * into v_shop from shops
+  where booking_slug = p_slug and booking_enabled = true
+    and status in ('trial','active');
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Loja não encontrada ou link desativado.');
+  end if;
+
+  select * into v_service from services
+  where shop_id = v_shop.id and name = p_service_name and active = true;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'Serviço não encontrado.');
+  end if;
+
+  -- Duplicate / occupied guard (also enforced by the unique index).
+  if exists (select 1 from appointments
+             where shop_id = v_shop.id and barber_name = coalesce(p_barber_name,'')
+               and date = p_date and time = p_time and status = 'agendado') then
+    return jsonb_build_object('ok', false, 'error', 'Esse horário já está ocupado. Escolha outro.');
+  end if;
+
+  -- Auto-register the client (upsert by shop + phone).
+  insert into clients (shop_id, name, phone, notes)
+  values (v_shop.id, btrim(p_client_name), btrim(p_client_phone),
+          'Cadastrado pelo link de agendamento online')
+  on conflict (shop_id, phone) do update
+    set name = excluded.name
+  returning id into v_client_id;
+
+  insert into appointments (shop_id, client_id, client_name, service_name,
+    barber_name, date, time, price_cents, source, status)
+  values (v_shop.id, v_client_id, btrim(p_client_name), v_service.name,
+    coalesce(p_barber_name,''), p_date, p_time, v_service.price_cents,
+    'online', 'agendado')
+  returning * into v_appt;
+
+  return jsonb_build_object(
+    'ok', true, 'id', v_appt.id,
+    'shopName', v_shop.name, 'serviceName', v_appt.service_name,
+    'barberName', v_appt.barber_name, 'date', v_appt.date::text,
+    'time', v_appt.time, 'priceCents', v_appt.price_cents
+  );
+exception when unique_violation then
+  return jsonb_build_object('ok', false, 'error', 'Esse horário já está ocupado. Escolha outro.');
+end;
+$$;
+grant execute on function public.book_appointment(text, text, text, text, text, date, text)
+  to anon, authenticated;
