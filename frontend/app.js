@@ -119,6 +119,29 @@ async function renderBooking() {
   };
 }
 
+// ---------------------------------------------------------- sales plans ---
+function renderPlans() {
+  sub.textContent = "Planos";
+  document.getElementById("btn-panel").style.display = "";
+  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  const wa = (plan) => `https://wa.me/5518998148364?text=${encodeURIComponent(`Olá! Quero assinar o BarberPro — plano ${plan}.`)}`;
+  const plans = [
+    { name: "Starter", price: "R$ 49", per: "/mês", features: ["1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Assinar Starter" },
+    { name: "Pro", price: "R$ 99", per: "/mês", features: ["Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Assinar Pro", highlight: true },
+    { name: "Premium", price: "R$ 199", per: "/mês", features: ["Barbeiros ilimitados", "Tudo do Pro", "Visão do dono com MRR", "Suporte prioritário"], cta: "Assinar Premium" },
+  ];
+  show(`<div class="card"><h1>Planos BarberPro</h1>
+    <p class="muted">A agenda que se enche sozinha pelo link de agendamento. Escolha o plano da sua barbearia — sem taxa de implantação.</p></div>
+  ${plans.map((p) => `<div class="card"><h2>${esc(p.name)}${p.highlight ? " — o mais escolhido" : ""}</h2>
+    <p><strong>${esc(p.price)}</strong> ${esc(p.per)}</p>
+    <p>${p.features.map((f) => esc(f)).join("<br/>")}</p>
+    <a href="${wa(p.name)}" target="_blank" rel="noopener"><button type="button">${esc(p.cta)}</button></a>
+  </div>`).join("")}
+  <div class="card"><p class="muted small">Dois horários recuperados por mês pagam qualquer plano. Ao tocar em assinar, você fala com a gente no WhatsApp e a implantação é feita no mesmo dia.</p>
+  <button id="p-back" type="button" class="ghost">Voltar</button></div>`);
+  document.getElementById("p-back").onclick = () => { location.href = location.pathname; };
+}
+
 // ---------------------------------------------------------- owner panel ---
 async function renderPanel() {
   sub.textContent = "Painel da barbearia";
@@ -180,6 +203,7 @@ async function renderPanel() {
     <p><code>${esc(link)}</code></p>
     <button id="p-copy" type="button">Copiar link</button>
     <a href="https://wa.me/?text=${encodeURIComponent("Agende online: " + link)}" target="_blank" rel="noopener"><button type="button" class="ghost">Compartilhar no WhatsApp</button></a>
+    <a href="?planos"><button type="button" class="ghost">Ver página de Planos</button></a>
     <p class="muted small">“Compartilhar no WhatsApp” só abre o compartilhamento — quem agenda é o cliente ao tocar no link da mensagem.</p>
   </div>
   <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Pagamento</th></tr>${apptRows || "<tr><td colspan=7>Sem agendamentos.</td></tr>"}</table>
@@ -266,6 +290,7 @@ async function renderPanel() {
 
 // ------------------------------------------------------------------- boot ---
 if (initClient()) {
-  if (slug) renderBooking();
+  if (params.has("planos")) renderPlans();
+  else if (slug) renderBooking();
   else renderPanel();
 }
