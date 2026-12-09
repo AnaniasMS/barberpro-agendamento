@@ -262,3 +262,6 @@ account (§5) the domain lives on. Nothing in §6 can be done without those.
   is therefore code-reviewed, not live-tested.
 - No Muse artifact files were read, copied or edited; this codebase was
   rebuilt from the spec in this README.
+
+<!-- Deploy: nova execução após erro transitório 'No artifacts named github-pages' em 2026-12-09 -->
+
