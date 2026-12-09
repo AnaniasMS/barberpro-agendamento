@@ -28,6 +28,8 @@ create table if not exists public.shops (
   owner_id uuid references auth.users (id) on delete set null,
   phone text not null default '',
   email text not null default '',
+  pix_key text not null default '',
+  card_payment_url text not null default '',
   created_at timestamptz not null default now()
 );
 
@@ -76,6 +78,8 @@ create table if not exists public.appointments (
   price_cents integer not null default 0,
   source text not null default 'panel' check (source in ('panel','online')),
   status text not null default 'agendado' check (status in ('agendado','concluido','cancelado')),
+  payment_method text not null default 'pix' check (payment_method in ('pix','cartao')),
+  payment_status text not null default 'pendente' check (payment_status in ('pendente','pago')),
   created_at timestamptz not null default now(),
   -- One booking per shop / barber / date / time. This is the duplicate guard
   -- at the database level; book_appointment() also checks it before inserting.
@@ -210,7 +214,8 @@ begin
     'found', true,
     'shop', jsonb_build_object(
       'name', v_shop.name, 'city', v_shop.city,
-      'phone', v_shop.phone, 'slug', v_shop.booking_slug),
+      'phone', v_shop.phone, 'slug', v_shop.booking_slug,
+      'pixKey', v_shop.pix_key, 'cardPaymentUrl', v_shop.card_payment_url),
     'services', v_services,
     'barbers', v_barbers,
     'taken', v_taken
@@ -222,7 +227,8 @@ grant execute on function public.get_booking_page(text) to anon, authenticated;
 -- book_appointment: validates, auto-registers the client, refuses duplicates.
 create or replace function public.book_appointment(
   p_slug text, p_client_name text, p_client_phone text,
-  p_service_name text, p_barber_name text, p_date date, p_time text
+  p_service_name text, p_barber_name text, p_date date, p_time text,
+  p_payment_method text default 'pix'
 )
 returns jsonb
 language plpgsql
@@ -243,6 +249,9 @@ begin
   end if;
   if p_time !~ '^[0-9]{2}:[0-9]{2}$' then
     return jsonb_build_object('ok', false, 'error', 'Horário inválido.');
+  end if;
+  if coalesce(p_payment_method, 'pix') not in ('pix', 'cartao') then
+    return jsonb_build_object('ok', false, 'error', 'Forma de pagamento inválida.');
   end if;
   if p_date < current_date then
     return jsonb_build_object('ok', false, 'error', 'Escolha uma data futura.');
@@ -303,21 +312,24 @@ begin
   returning id into v_client_id;
 
   insert into appointments (shop_id, client_id, client_name, service_name,
-    barber_name, date, time, price_cents, source, status)
+    barber_name, date, time, price_cents, source, status, payment_method)
   values (v_shop.id, v_client_id, btrim(p_client_name), v_service.name,
     coalesce(p_barber_name,''), p_date, p_time, v_service.price_cents,
-    'online', 'agendado')
+    'online', 'agendado', coalesce(p_payment_method, 'pix'))
   returning * into v_appt;
 
   return jsonb_build_object(
     'ok', true, 'id', v_appt.id,
     'shopName', v_shop.name, 'serviceName', v_appt.service_name,
     'barberName', v_appt.barber_name, 'date', v_appt.date::text,
-    'time', v_appt.time, 'priceCents', v_appt.price_cents
+    'time', v_appt.time, 'priceCents', v_appt.price_cents,
+    'paymentMethod', v_appt.payment_method,
+    'pixKey', v_shop.pix_key, 'cardPaymentUrl', v_shop.card_payment_url,
+    'shopPhone', v_shop.phone
   );
 exception when unique_violation then
   return jsonb_build_object('ok', false, 'error', 'Esse horário já está ocupado. Escolha outro.');
 end;
 $$;
-grant execute on function public.book_appointment(text, text, text, text, text, date, text)
+grant execute on function public.book_appointment(text, text, text, text, text, date, text, text)
   to anon, authenticated;
