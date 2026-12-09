@@ -22,6 +22,7 @@ create table if not exists public.shops (
   booking_enabled boolean not null default true,
   plan text not null default 'starter' check (plan in ('starter','pro','premium')),
   status text not null default 'trial' check (status in ('trial','active','suspended','cancelled')),
+  trial_ends_at timestamptz not null default (now() + interval '7 days'),
   monthly_price_cents integer not null default 4900,
   owner_name text not null default '',
   owner_id uuid references auth.users (id) on delete set null,
@@ -179,6 +180,10 @@ begin
   if not found then
     return jsonb_build_object('found', false);
   end if;
+  -- Trial expired: booking is closed until the owner pays and is reactivated.
+  if v_shop.status = 'trial' and v_shop.trial_ends_at < now() then
+    return jsonb_build_object('found', false, 'trialExpired', true);
+  end if;
 
   select coalesce(jsonb_agg(jsonb_build_object(
       'id', id, 'name', name, 'category', category,
@@ -191,12 +196,15 @@ begin
     ) order by id), '[]'::jsonb) into v_barbers
   from barbers where shop_id = v_shop.id and active = true;
 
-  -- Only date/time/barber — never client names or phones.
+  -- Only date/time/barber/duration — never client names or phones.
+  -- durationMin is needed so the frontend can block overlapping slots.
   select coalesce(jsonb_agg(jsonb_build_object(
-      'barberName', barber_name, 'date', date::text, 'time', time
-    ) order by date, time), '[]'::jsonb) into v_taken
-  from appointments
-  where shop_id = v_shop.id and status = 'agendado';
+      'barberName', a.barber_name, 'date', a.date::text, 'time', a.time,
+      'durationMin', coalesce(s.duration_min, 30)
+    ) order by a.date, a.time), '[]'::jsonb) into v_taken
+  from appointments a
+  left join services s on s.shop_id = a.shop_id and s.name = a.service_name
+  where a.shop_id = v_shop.id and a.status = 'agendado';
 
   return jsonb_build_object(
     'found', true,
@@ -246,6 +254,9 @@ begin
   if not found then
     return jsonb_build_object('ok', false, 'error', 'Loja não encontrada ou link desativado.');
   end if;
+  if v_shop.status = 'trial' and v_shop.trial_ends_at < now() then
+    return jsonb_build_object('ok', false, 'error', 'O teste grátis desta loja acabou. Fale com a barbearia para reativar.');
+  end if;
 
   select * into v_service from services
   where shop_id = v_shop.id and name = p_service_name and active = true;
@@ -253,10 +264,33 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Serviço não encontrado.');
   end if;
 
-  -- Duplicate / occupied guard (also enforced by the unique index).
-  if exists (select 1 from appointments
-             where shop_id = v_shop.id and barber_name = coalesce(p_barber_name,'')
-               and date = p_date and time = p_time and status = 'agendado') then
+  -- Barber must exist and be active (when one was chosen).
+  if coalesce(p_barber_name,'') <> '' and not exists (
+    select 1 from barbers
+    where shop_id = v_shop.id and name = p_barber_name and active = true) then
+    return jsonb_build_object('ok', false, 'error', 'Barbeiro não encontrado.');
+  end if;
+
+  -- Time must be on the 09:00–18:00 grid, every 30 min, and the service must end by 18:00.
+  if (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) < 9 * 60
+     or (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) % 30 <> 0
+     or (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) + v_service.duration_min > 18 * 60 then
+    return jsonb_build_object('ok', false, 'error', 'Horário inválido.');
+  end if;
+
+  -- Overlap guard: refuse any booking whose interval crosses an existing
+  -- appointment of the same barber on the same date (not just the exact time).
+  -- A 50-min service at 10:00 blocks 10:00–10:50, so 10:30 is not free.
+  if exists (
+    select 1 from appointments a
+    left join services s on s.shop_id = a.shop_id and s.name = a.service_name
+    where a.shop_id = v_shop.id and a.barber_name = coalesce(p_barber_name,'')
+      and a.date = p_date and a.status = 'agendado'
+      and (split_part(a.time, ':', 1)::int * 60 + split_part(a.time, ':', 2)::int)
+          < (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) + v_service.duration_min
+      and (split_part(a.time, ':', 1)::int * 60 + split_part(a.time, ':', 2)::int) + coalesce(s.duration_min, 30)
+          > (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int)
+  ) then
     return jsonb_build_object('ok', false, 'error', 'Esse horário já está ocupado. Escolha outro.');
   end if;
 
