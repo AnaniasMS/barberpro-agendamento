@@ -1,4 +1,5 @@
 # BarberPro — versão externa (fora do Muse)
+Ícone do app: poste de barbeiro dourado com tesoura e navalha.
 
 Standalone, deployable version of BarberPro so the client booking link opens
 in a **common browser** and bookings land **directly in the Agenda**.
