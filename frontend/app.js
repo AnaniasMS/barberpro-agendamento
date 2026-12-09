@@ -28,7 +28,15 @@ function slotsFor(dateISO, durationMin, taken) {
     const hh = String(Math.floor(m / 60)).padStart(2, "0");
     const mm = String(m % 60).padStart(2, "0");
     const t = `${hh}:${mm}`;
-    if (!taken.some((x) => x.date === dateISO && x.time === t)) out.push(t);
+    // Block any slot whose interval overlaps a taken appointment of this
+    // barber (a 50-min service at 10:00 blocks 10:00–10:50, so 10:30 is out).
+    const overlaps = taken.some((x) => {
+      if (x.date !== dateISO) return false;
+      const s = Number(x.time.slice(0, 2)) * 60 + Number(x.time.slice(3, 5));
+      const e = s + (x.durationMin || 30);
+      return s < m + durationMin && e > m;
+    });
+    if (!overlaps) out.push(t);
   }
   return out;
 }
@@ -55,8 +63,14 @@ async function renderBooking() {
   show(`<div class="card"><p class="muted">Carregando a página da barbearia…</p></div>`);
   const { data, error } = await supabase.rpc("get_booking_page", { p_slug: slug });
   if (error || !data || !data.found) {
-    show(`<div class="card"><h1>Link indisponível</h1>
-      <p>Não encontramos a loja <code>${esc(slug)}</code>, ou o link de agendamento está desligado.</p></div>`);
+    if (data?.trialExpired) {
+      show(`<div class="card"><h1>Teste grátis encerrado</h1>
+        <p>O período de teste desta barbearia acabou. Fale com a barbearia para reativar o agendamento online.</p>
+        <a href="?planos"><button type="button">Ver planos</button></a></div>`);
+    } else {
+      show(`<div class="card"><h1>Link indisponível</h1>
+        <p>Não encontramos a loja <code>${esc(slug)}</code>, ou o link de agendamento está desligado.</p></div>`);
+    }
     return;
   }
   const { shop, services, barbers, taken } = data;
@@ -119,16 +133,79 @@ async function renderBooking() {
   };
 }
 
+// ---------------------------------------------------------- shop signup ---
+// C1: self-service signup — creates the owner Auth account and the shop with
+// a 7-day trial (trial_ends_at). No manual SQL/Auth work per sale.
+function renderSignup() {
+  sub.textContent = "Criar minha barbearia";
+  document.getElementById("btn-panel").style.display = "";
+  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  const plan = params.get("plano") || "starter";
+  const prices = { starter: 4900, pro: 9900, premium: 19900 };
+  const names = { starter: "Starter", pro: "Pro", premium: "Premium" };
+  const slugify = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "minha-barbearia";
+  show(`<div class="card"><h1>Criar minha barbearia — 7 dias grátis</h1>
+    <p class="muted">Preencha os dados e comece o teste grátis agora. Depois dos 7 dias, pague via Pix para manter a barbearia ativa.</p>
+    <label>Nome da barbearia</label><input id="su-shop" type="text" placeholder="Ex.: Barbearia do João" />
+    <label>Cidade</label><input id="su-city" type="text" placeholder="Ex.: Floresta do Sul" />
+    <label>Seu nome</label><input id="su-name" type="text" autocomplete="name" placeholder="Ex.: João Silva" />
+    <label>Seu WhatsApp</label><input id="su-phone" type="tel" autocomplete="tel" placeholder="Ex.: 18999999999" />
+    <label>E-mail (login do painel)</label><input id="su-email" type="email" autocomplete="email" placeholder="Ex.: joao@email.com" />
+    <label>Senha (mínimo 6 caracteres)</label><input id="su-pass" type="password" autocomplete="new-password" />
+    <label>Plano</label><select id="su-plan">
+      <option value="starter"${plan === "starter" ? " selected" : ""}>Starter — R$ 49/mês</option>
+      <option value="pro"${plan === "pro" ? " selected" : ""}>Pro — R$ 99/mês</option>
+      <option value="premium"${plan === "premium" ? " selected" : ""}>Premium — R$ 199/mês</option>
+    </select>
+    <button id="su-go" type="button">Criar barbearia e começar o teste grátis</button>
+    <p class="muted small">Ao criar, você já entra no painel para cadastrar serviços e barbeiros.</p>
+  </div><div id="su-result"></div>`);
+  document.getElementById("su-go").onclick = async () => {
+    const shopName = document.getElementById("su-shop").value.trim();
+    const city = document.getElementById("su-city").value.trim();
+    const ownerName = document.getElementById("su-name").value.trim();
+    const phone = document.getElementById("su-phone").value.trim();
+    const email = document.getElementById("su-email").value.trim();
+    const pass = document.getElementById("su-pass").value;
+    const planSel = document.getElementById("su-plan").value;
+    if (shopName.length < 2) return msg("Informe o nome da barbearia.");
+    if (ownerName.length < 2) return msg("Informe o seu nome.");
+    if (!email.includes("@")) return msg("Informe um e-mail válido.");
+    if (pass.length < 6) return msg("A senha precisa de ao menos 6 caracteres.");
+    const { data: sign, error: signErr } = await supabase.auth.signUp({ email, password: pass });
+    if (signErr) return msg(esc(signErr.message));
+    let userId = sign.user?.id;
+    if (!userId) {
+      const { data: login, error: loginErr } = await supabase.auth.signInWithPassword({ email, password: pass });
+      if (loginErr) return msg("Conta criada. Confirme o e-mail e entre no painel para continuar.");
+      userId = login.user?.id;
+    }
+    const slug = slugify(shopName);
+    const trialEnds = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const { data: shop, error: shopErr } = await supabase.from("shops").insert({
+      name: shopName, city, booking_slug: slug, plan: planSel,
+      monthly_price_cents: prices[planSel], status: "trial",
+      trial_ends_at: trialEnds, owner_name: ownerName, owner_id: userId, phone, email,
+    }).select("booking_slug").single();
+    if (shopErr) return msg(esc(shopErr.message));
+    const link = `${location.origin}${location.pathname}?agendar=${shop.booking_slug}`;
+    document.getElementById("su-result").innerHTML = `<div class="card ok"><h2>Barbearia criada — teste grátis até ${new Date(trialEnds).toLocaleDateString("pt-BR")}</h2>
+      <p>Plano ${esc(names[planSel])}. Seu link de agendamento:</p>
+      <p><code>${esc(link)}</code></p>
+      <p>Entre no painel para cadastrar serviços e barbeiros.</p></div>`;
+  };
+}
+
 // ---------------------------------------------------------- sales plans ---
 function renderPlans() {
   sub.textContent = "Planos";
   document.getElementById("btn-panel").style.display = "";
   document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
-  const wa = (plan) => `https://wa.me/5518998148364?text=${encodeURIComponent(`Olá! Quero assinar o BarberPro — plano ${plan}.`)}`;
   const plans = [
-    { name: "Starter", price: "R$ 49", per: "/mês", features: ["7 dias grátis", "1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Testar 7 dias grátis" },
-    { name: "Pro", price: "R$ 99", per: "/mês", features: ["7 dias grátis", "Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Testar 7 dias grátis", highlight: true },
-    { name: "Premium", price: "R$ 199", per: "/mês", features: ["7 dias grátis", "Barbeiros ilimitados", "Tudo do Pro", "Visão do dono com MRR", "Suporte prioritário"], cta: "Testar 7 dias grátis" },
+    { name: "Starter", slug: "starter", price: "R$ 49", per: "/mês", features: ["7 dias grátis", "1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Testar 7 dias grátis" },
+    { name: "Pro", slug: "pro", price: "R$ 99", per: "/mês", features: ["7 dias grátis", "Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Testar 7 dias grátis", highlight: true },
+    { name: "Premium", slug: "premium", price: "R$ 199", per: "/mês", features: ["7 dias grátis", "Barbeiros ilimitados", "Tudo do Pro", "Visão do dono com MRR", "Suporte prioritário"], cta: "Testar 7 dias grátis" },
   ];
   show(`<div class="card"><h1>Planos BarberPro</h1>
     <p class="muted">A agenda que se enche sozinha pelo link de agendamento. Escolha o plano da sua barbearia — sem taxa de implantação.</p>
@@ -143,7 +220,7 @@ function renderPlans() {
   ${plans.map((p) => `<div class="card"><h2>${esc(p.name)}${p.highlight ? " — o mais escolhido" : ""}</h2>
     <p><strong>${esc(p.price)}</strong> ${esc(p.per)}</p>
     <p>${p.features.map((f) => esc(f)).join("<br/>")}</p>
-    <a href="${wa(p.name)}" target="_blank" rel="noopener"><button type="button">${esc(p.cta)}</button></a>
+    <a href="?cadastrar&plano=${p.slug}"><button type="button">${esc(p.cta)}</button></a>
   </div>`).join("")}
   <div class="card"><p class="muted small">Dois horários recuperados por mês pagam qualquer plano. Ao tocar em assinar, você fala com a gente no WhatsApp e a implantação é feita no mesmo dia.</p>
   <button id="p-back" type="button" class="ghost">Voltar</button></div>`);
@@ -299,7 +376,8 @@ async function renderPanel() {
 
 // ------------------------------------------------------------------- boot ---
 if (initClient()) {
-  if (params.has("planos")) renderPlans();
+  if (params.has("cadastrar")) renderSignup();
+  else if (params.has("planos")) renderPlans();
   else if (slug) renderBooking();
   else renderPanel();
 }
