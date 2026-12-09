@@ -183,8 +183,23 @@ async function renderPanel() {
   </div>
   <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th></tr>${apptRows || "<tr><td colspan=6>Sem agendamentos.</td></tr>"}</table></div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
-    <p>${(svc.data || []).map((s) => `${esc(s.name)} — ${money(s.price_cents)} · ${s.duration_min} min`).join("<br/>") || "Sem serviços."}</p>
     <p>${(brb.data || []).map((b) => esc(b.name)).join(", ") || "Sem barbeiros."}</p>
+  </div>
+  <div class="card"><h2>Editar serviços</h2>
+    ${(svc.data || []).map((s) => `<div>
+      <label>Serviço</label><input id="s-name-${s.id}" type="text" value="${esc(s.name)}" />
+      <label>Preço (R$)</label><input id="s-price-${s.id}" type="number" min="0" step="0.01" value="${(s.price_cents / 100).toFixed(2)}" />
+      <label>Duração (min)</label><input id="s-dur-${s.id}" type="number" min="5" max="480" step="5" value="${s.duration_min}" />
+      <button type="button" class="svc-save" data-id="${s.id}">Salvar</button>
+    </div>`).join("") || "<p>Sem serviços.</p>"}
+  </div>
+  <div class="card"><h2>Adicionar serviço</h2>
+    <label>Nome</label><input id="s-new-name" type="text" placeholder="Ex.: Corte Degradê" />
+    <label>Preço (R$)</label><input id="s-new-price" type="number" min="0" step="0.01" placeholder="40" />
+    <label>Duração (min)</label><input id="s-new-dur" type="number" min="5" max="480" step="5" value="30" />
+    <label>Categoria</label><input id="s-new-cat" type="text" placeholder="Ex.: Corte" value="Corte" />
+    <button id="s-add" type="button">Adicionar serviço</button>
+    <p class="muted small">Depois de salvar, o valor e a duração novos já aparecem para o cliente na página de agendamento.</p>
   </div>
   <div class="card"><h2>Adicionar barbeiro</h2>
     <label>Nome</label><input id="b-name" type="text" placeholder="Ex.: Carlos Silva" />
@@ -203,6 +218,28 @@ async function renderPanel() {
     const commission = Number(document.getElementById("b-commission").value) || 40;
     if (!name) return msg("Informe o nome do barbeiro.");
     const { error } = await supabase.from("barbers").insert({ shop_id: shop.id, name, specialty, phone, commission_pct: commission });
+    if (error) return msg(esc(error.message));
+    renderPanel();
+  };
+  document.querySelectorAll(".svc-save").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = Number(btn.dataset.id);
+      const name = document.getElementById(`s-name-${id}`).value.trim();
+      const price = Number(document.getElementById(`s-price-${id}`).value);
+      const dur = Number(document.getElementById(`s-dur-${id}`).value);
+      if (!name) return msg("Informe o nome do serviço.");
+      const { error } = await supabase.from("services").update({ name, price_cents: Math.round(price * 100), duration_min: dur }).eq("id", id);
+      if (error) return msg(esc(error.message));
+      renderPanel();
+    };
+  });
+  document.getElementById("s-add").onclick = async () => {
+    const name = document.getElementById("s-new-name").value.trim();
+    const price = Number(document.getElementById("s-new-price").value);
+    const dur = Number(document.getElementById("s-new-dur").value) || 30;
+    const category = document.getElementById("s-new-cat").value.trim() || "Corte";
+    if (!name) return msg("Informe o nome do serviço.");
+    const { error } = await supabase.from("services").insert({ shop_id: shop.id, name, price_cents: Math.round(price * 100), duration_min: dur, category });
     if (error) return msg(esc(error.message));
     renderPanel();
   };
