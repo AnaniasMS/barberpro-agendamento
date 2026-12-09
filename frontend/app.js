@@ -132,6 +132,13 @@ function renderPlans() {
   ];
   show(`<div class="card"><h1>Planos BarberPro</h1>
     <p class="muted">A agenda que se enche sozinha pelo link de agendamento. Escolha o plano da sua barbearia — sem taxa de implantação.</p></div>
+  <div class="card"><h2>Pagar via Pix no PicPay</h2>
+    <p>Pague o valor do plano escolhido com a chave Pix abaixo e envie o comprovante no WhatsApp para ativarmos a sua barbearia.</p>
+    <p>Chave Pix (e-mail): <code id="pix-key">ananias-matias@hotmail.com</code></p>
+    <button id="pix-copy" type="button">Copiar chave Pix</button>
+    <p class="muted small">Starter — R$ 49,00 · Pro — R$ 99,00 · Premium — R$ 199,00</p>
+    <a href="https://wa.me/5518998148364?text=${encodeURIComponent("Olá! Paguei o BarberPro via Pix e segue o comprovante.")}" target="_blank" rel="noopener"><button type="button" class="ghost">Já paguei, enviar comprovante</button></a>
+  </div>
   ${plans.map((p) => `<div class="card"><h2>${esc(p.name)}${p.highlight ? " — o mais escolhido" : ""}</h2>
     <p><strong>${esc(p.price)}</strong> ${esc(p.per)}</p>
     <p>${p.features.map((f) => esc(f)).join("<br/>")}</p>
@@ -140,6 +147,7 @@ function renderPlans() {
   <div class="card"><p class="muted small">Dois horários recuperados por mês pagam qualquer plano. Ao tocar em assinar, você fala com a gente no WhatsApp e a implantação é feita no mesmo dia.</p>
   <button id="p-back" type="button" class="ghost">Voltar</button></div>`);
   document.getElementById("p-back").onclick = () => { location.href = location.pathname; };
+  document.getElementById("pix-copy").onclick = async () => { await navigator.clipboard?.writeText("ananias-matias@hotmail.com"); msg("Chave Pix copiada.", "ok"); };
 }
 
 // ---------------------------------------------------------- owner panel ---
