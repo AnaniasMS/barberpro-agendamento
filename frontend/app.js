@@ -90,6 +90,10 @@ async function renderBooking() {
     <label>Horário</label><div id="f-times" class="chips"></div>
     <label>Seu nome</label><input id="f-name" type="text" autocomplete="name" placeholder="Ex.: Maria Silva" />
     <label>Seu WhatsApp</label><input id="f-phone" type="tel" autocomplete="tel" placeholder="Ex.: 18999999999" />
+    <label>Pagamento</label><select id="f-pay">
+      <option value="pix">Pix</option>
+      <option value="cartao">Cartão de crédito/débito</option>
+    </select>
     <button id="f-book" type="button">Confirmar agendamento</button>
     <p class="muted small">A reserva cai na Agenda da loja com o selo “Veio do link” e você é cadastrado automaticamente.</p>
   </div><div id="f-result"></div>`);
@@ -118,15 +122,29 @@ async function renderBooking() {
     const brb = document.getElementById("f-barber").value;
     const d = document.getElementById("f-date").value;
     if (!time) return msg("Escolha um horário livre.");
+    const pay = document.getElementById("f-pay").value;
     const { data: r, error: e } = await supabase.rpc("book_appointment", {
       p_slug: slug, p_client_name: name, p_client_phone: phone,
       p_service_name: svc, p_barber_name: brb, p_date: d, p_time: time,
+      p_payment_method: pay,
     });
     const res = document.getElementById("f-result");
     if (e || !r || !r.ok) return msg(esc((r && r.error) || (e && e.message) || "Não foi possível confirmar."));
+    const waNum = "55" + String(r.shopPhone || "").replace(/\D/g, "");
+    const waText = encodeURIComponent(`Olá! Agendei ${r.serviceName} em ${r.date} às ${r.time} e segue o comprovante do pagamento.`);
+    const payBox = r.paymentMethod === "cartao"
+      ? (r.cardPaymentUrl
+        ? `<p>Pague com cartão no link seguro:</p><a href="${esc(r.cardPaymentUrl)}" target="_blank" rel="noopener"><button type="button">Pagar com cartão — ${BRL(r.priceCents)}</button></a>`
+        : `<p>Você pode pagar com cartão na maquininha da barbearia.</p>`)
+      : (r.pixKey
+        ? `<p>Pague via Pix com a chave abaixo:</p><p>Chave Pix: <code id="bk-pix-key">${esc(r.pixKey)}</code></p><button id="bk-pix-copy" type="button">Copiar chave Pix</button>
+           <a href="https://wa.me/${waNum}?text=${waText}" target="_blank" rel="noopener"><button type="button" class="ghost">Já paguei, enviar comprovante</button></a>`
+        : `<p>Pague via Pix na barbearia.</p>`);
     res.innerHTML = `<div class="card ok"><h2>Agendamento confirmado</h2>
       <p>${esc(r.serviceName)} com ${esc(r.barberName)} — ${esc(r.date)} às ${esc(r.time)}.<br/>
-      ${esc(r.shopName)} · ${BRL(r.priceCents)}</p></div>`;
+      ${esc(r.shopName)} · ${BRL(r.priceCents)} · ${r.paymentMethod === "cartao" ? "Cartão" : "Pix"}</p>${payBox}</div>`;
+    const copyBtn = document.getElementById("bk-pix-copy");
+    if (copyBtn) copyBtn.onclick = async () => { await navigator.clipboard?.writeText(r.pixKey); msg("Chave Pix copiada.", "ok"); };
     // Refresh taken slots so the booked time disappears immediately.
     const again = await supabase.rpc("get_booking_page", { p_slug: slug });
     if (again.data?.found) { taken.splice(0, taken.length, ...again.data.taken); time = ""; renderTimes(); }
@@ -281,6 +299,7 @@ async function renderPanel() {
   const apptRows = (appts.data || []).map((a) => `<tr><td>${esc(a.date)} ${esc(a.time)}</td>
     <td>${esc(a.client_name)}</td><td>${esc(a.service_name)}</td><td>${esc(a.barber_name)}</td>
     <td>${a.source === "online" ? "Veio do link" : "Painel"}</td><td>${esc(a.status)}</td>
+    <td>${a.payment_method === "cartao" ? "Cartão" : "Pix"}</td>
     <td><button type="button" class="appt-pay" data-id="${a.id}">Confirmar pagamento</button></td></tr>`).join("");
   show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
     <p class="muted">Plano ${esc(shop.plan)} · ${esc(shop.status)} · ${money(shop.monthly_price_cents)}/mês</p>
@@ -292,8 +311,14 @@ async function renderPanel() {
     <a href="?planos"><button type="button" class="ghost">Ver página de Planos</button></a>
     <p class="muted small">“Compartilhar no WhatsApp” só abre o compartilhamento — quem agenda é o cliente ao tocar no link da mensagem.</p>
   </div>
-  <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Pagamento</th></tr>${apptRows || "<tr><td colspan=7>Sem agendamentos.</td></tr>"}</table>
+  <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Forma de pagamento</th><th></th></tr>${apptRows || "<tr><td colspan=8>Sem agendamentos.</td></tr>"}</table>
   <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda.</p></div>
+  <div class="card"><h2>Pagamento do cliente</h2>
+    <label>Chave Pix (mostrada ao cliente que escolher Pix)</label><input id="p-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />
+    <label>Link de pagamento com cartão (Mercado Pago, PicPay ou outro — mostrado ao cliente que escolher Cartão)</label><input id="p-card" type="url" value="${esc(shop.card_payment_url || "")}" placeholder="Ex.: https://mpago.la/..." />
+    <button id="p-pay-save" type="button">Salvar formas de pagamento</button>
+    <p class="muted small">Sem link de cartão configurado, o cliente que escolher Cartão vê “pague com cartão na maquininha da barbearia”.</p>
+  </div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
     <p>${(brb.data || []).map((b) => esc(b.name)).join(", ") || "Sem barbeiros."}</p>
   </div>
@@ -323,6 +348,13 @@ async function renderPanel() {
   </div>
   <button id="p-out3" type="button" class="ghost">Sair</button>`);
   document.getElementById("p-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
+  document.getElementById("p-pay-save").onclick = async () => {
+    const pix = document.getElementById("p-pix").value.trim();
+    const card = document.getElementById("p-card").value.trim();
+    const { error } = await supabase.from("shops").update({ pix_key: pix, card_payment_url: card }).eq("id", shop.id);
+    if (error) return msg(esc(error.message));
+    msg("Formas de pagamento salvas.", "ok");
+  };
   document.querySelectorAll(".appt-pay").forEach((btn) => {
     btn.onclick = async () => {
       const id = Number(btn.dataset.id);
