@@ -320,7 +320,7 @@ async function renderPanel() {
     <p class="muted small">Sem link de cartão configurado, o cliente que escolher Cartão vê “pague com cartão na maquininha da barbearia”.</p>
   </div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
-    <p>${(brb.data || []).map((b) => esc(b.name)).join(", ") || "Sem barbeiros."}</p>
+    ${(brb.data || []).map((b) => `<p>${esc(b.name)}${b.specialty ? ` — ${esc(b.specialty)}` : ""} <button type="button" class="brb-del ghost" data-id="${b.id}" data-name="${esc(b.name)}">Excluir</button></p>`).join("") || "<p>Sem barbeiros.</p>"}
   </div>
   <div class="card"><h2>Editar serviços</h2>
     ${(svc.data || []).map((s) => `<div>
@@ -355,6 +355,16 @@ async function renderPanel() {
     if (error) return msg(esc(error.message));
     msg("Formas de pagamento salvas.", "ok");
   };
+  document.querySelectorAll(".brb-del").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = Number(btn.dataset.id);
+      const name = btn.dataset.name;
+      if (!confirm(`Excluir o barbeiro ${name}? Agendamentos já feitos com ele continuam na Agenda.`)) return;
+      const { error } = await supabase.from("barbers").delete().eq("id", id);
+      if (error) return msg(esc(error.message));
+      renderPanel();
+    };
+  });
   document.querySelectorAll(".appt-pay").forEach((btn) => {
     btn.onclick = async () => {
       const id = Number(btn.dataset.id);
