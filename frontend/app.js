@@ -17,9 +17,14 @@ const todayISO = () => new Date().toISOString().slice(0, 10);
 
 // Working hours for the public page: 09:00–18:00, every 30 min.
 // Taken slots are removed; the RPC / unique index is the final guard.
+// Times already passed today are not offered for booking.
 function slotsFor(dateISO, durationMin, taken) {
   const out = [];
+  const now = new Date();
+  const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  const nowMin = now.getHours() * 60 + now.getMinutes();
   for (let m = 9 * 60; m + durationMin <= 18 * 60; m += 30) {
+    if (dateISO === todayLocal && m <= nowMin) continue;
     const hh = String(Math.floor(m / 60)).padStart(2, "0");
     const mm = String(m % 60).padStart(2, "0");
     const t = `${hh}:${mm}`;
