@@ -126,14 +126,15 @@ function renderPlans() {
   document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
   const wa = (plan) => `https://wa.me/5518998148364?text=${encodeURIComponent(`Olá! Quero assinar o BarberPro — plano ${plan}.`)}`;
   const plans = [
-    { name: "Starter", price: "R$ 49", per: "/mês", features: ["1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Assinar Starter" },
-    { name: "Pro", price: "R$ 99", per: "/mês", features: ["Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Assinar Pro", highlight: true },
-    { name: "Premium", price: "R$ 199", per: "/mês", features: ["Barbeiros ilimitados", "Tudo do Pro", "Visão do dono com MRR", "Suporte prioritário"], cta: "Assinar Premium" },
+    { name: "Starter", price: "R$ 49", per: "/mês", features: ["7 dias grátis", "1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Testar 7 dias grátis" },
+    { name: "Pro", price: "R$ 99", per: "/mês", features: ["7 dias grátis", "Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Testar 7 dias grátis", highlight: true },
+    { name: "Premium", price: "R$ 199", per: "/mês", features: ["7 dias grátis", "Barbeiros ilimitados", "Tudo do Pro", "Visão do dono com MRR", "Suporte prioritário"], cta: "Testar 7 dias grátis" },
   ];
   show(`<div class="card"><h1>Planos BarberPro</h1>
-    <p class="muted">A agenda que se enche sozinha pelo link de agendamento. Escolha o plano da sua barbearia — sem taxa de implantação.</p></div>
+    <p class="muted">A agenda que se enche sozinha pelo link de agendamento. Escolha o plano da sua barbearia — sem taxa de implantação.</p>
+    <p><strong>7 dias grátis</strong> em qualquer plano: teste sem pagar nada e só pague depois do teste.</p></div>
   <div class="card"><h2>Pagar via Pix no PicPay</h2>
-    <p>Pague o valor do plano escolhido com a chave Pix abaixo e envie o comprovante no WhatsApp para ativarmos a sua barbearia.</p>
+    <p>Depois dos 7 dias grátis, pague o valor do plano escolhido com a chave Pix abaixo e envie o comprovante no WhatsApp para mantermos a sua barbearia ativa.</p>
     <p>Chave Pix (e-mail): <code id="pix-key">ananias-matias@hotmail.com</code></p>
     <button id="pix-copy" type="button">Copiar chave Pix</button>
     <p class="muted small">Starter — R$ 49,00 · Pro — R$ 99,00 · Premium — R$ 199,00</p>
