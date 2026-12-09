@@ -45,7 +45,8 @@ function initClient() {
 // ------------------------------------------------------- public booking ---
 async function renderBooking() {
   sub.textContent = "Agendamento online";
-  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  // Client booking page: do not show the owner Panel button.
+  document.getElementById("btn-panel").style.display = "none";
   show(`<div class="card"><p class="muted">Carregando a página da barbearia…</p></div>`);
   const { data, error } = await supabase.rpc("get_booking_page", { p_slug: slug });
   if (error || !data || !data.found) {
@@ -116,6 +117,7 @@ async function renderBooking() {
 // ---------------------------------------------------------- owner panel ---
 async function renderPanel() {
   sub.textContent = "Painel da barbearia";
+  document.getElementById("btn-panel").style.display = "";
   document.getElementById("btn-panel").onclick = () => renderPanel();
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) {
