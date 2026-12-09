@@ -171,7 +171,8 @@ async function renderPanel() {
   const money = (c) => BRL(c);
   const apptRows = (appts.data || []).map((a) => `<tr><td>${esc(a.date)} ${esc(a.time)}</td>
     <td>${esc(a.client_name)}</td><td>${esc(a.service_name)}</td><td>${esc(a.barber_name)}</td>
-    <td>${a.source === "online" ? "Veio do link" : "Painel"}</td><td>${esc(a.status)}</td></tr>`).join("");
+    <td>${a.source === "online" ? "Veio do link" : "Painel"}</td><td>${esc(a.status)}</td>
+    <td><button type="button" class="appt-pay" data-id="${a.id}">Confirmar pagamento</button></td></tr>`).join("");
   show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
     <p class="muted">Plano ${esc(shop.plan)} · ${esc(shop.status)} · ${money(shop.monthly_price_cents)}/mês</p>
     <p>MRR (lojas ativas): <strong>${money(mrr)}</strong> · Receitas lançadas: <strong>${money(revenue)}</strong></p>
@@ -181,7 +182,8 @@ async function renderPanel() {
     <a href="https://wa.me/?text=${encodeURIComponent("Agende online: " + link)}" target="_blank" rel="noopener"><button type="button" class="ghost">Compartilhar no WhatsApp</button></a>
     <p class="muted small">“Compartilhar no WhatsApp” só abre o compartilhamento — quem agenda é o cliente ao tocar no link da mensagem.</p>
   </div>
-  <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th></tr>${apptRows || "<tr><td colspan=6>Sem agendamentos.</td></tr>"}</table></div>
+  <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Pagamento</th></tr>${apptRows || "<tr><td colspan=7>Sem agendamentos.</td></tr>"}</table>
+  <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda.</p></div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
     <p>${(brb.data || []).map((b) => esc(b.name)).join(", ") || "Sem barbeiros."}</p>
   </div>
@@ -211,6 +213,22 @@ async function renderPanel() {
   </div>
   <button id="p-out3" type="button" class="ghost">Sair</button>`);
   document.getElementById("p-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
+  document.querySelectorAll(".appt-pay").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = Number(btn.dataset.id);
+      const appt = (appts.data || []).find((a) => a.id === id);
+      if (!appt) return;
+      const { error: txErr } = await supabase.from("transactions").insert({
+        shop_id: shop.id, kind: "receita",
+        description: `${appt.service_name} — ${appt.client_name} (${appt.barber_name})`,
+        amount_cents: appt.price_cents || 0, date: appt.date,
+      });
+      if (txErr) return msg(esc(txErr.message));
+      const { error: delErr } = await supabase.from("appointments").delete().eq("id", id);
+      if (delErr) return msg(esc(delErr.message));
+      renderPanel();
+    };
+  });
   document.getElementById("b-add").onclick = async () => {
     const name = document.getElementById("b-name").value.trim();
     const specialty = document.getElementById("b-specialty").value.trim();
