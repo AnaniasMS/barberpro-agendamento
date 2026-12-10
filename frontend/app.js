@@ -301,7 +301,7 @@ async function renderPanel() {
     <td>${a.source === "online" ? "Veio do link" : "Painel"}</td><td>${esc(a.status)}</td>
     <td>${a.payment_method === "cartao" ? "Cartão" : "Pix"}</td>
     <td><button type="button" class="appt-pay" data-id="${a.id}">Confirmar pagamento</button></td></tr>`).join("");
-  show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
+  show(`<div class="card"><h1>${esc(shop.name)}</h1>
     <p class="muted">Plano ${esc(shop.plan)} · ${esc(shop.status)} · ${money(shop.monthly_price_cents)}/mês</p>
     <p>MRR (lojas ativas): <strong>${money(mrr)}</strong> · Receitas lançadas: <strong>${money(revenue)}</strong></p>
     <h2>Link de agendamento</h2>
