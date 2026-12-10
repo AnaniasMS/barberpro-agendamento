@@ -96,6 +96,7 @@ async function renderBooking() {
     </select>
     <button id="f-book" type="button">Confirmar agendamento</button>
     <p class="muted small">A reserva cai na Agenda da loja com o selo “Veio do link” e você é cadastrado automaticamente.</p>
+    <p>Já foi atendido? <a href="?avaliacoes=${esc(slug)}">Avalie os serviços e deixe um comentário</a></p>
   </div><div id="f-result"></div>`);
 
   const renderTimes = () => {
@@ -143,7 +144,8 @@ async function renderBooking() {
         : `<p>Pague via Pix na barbearia.</p>`);
     res.innerHTML = `<div class="card ok"><h2>Agendamento confirmado</h2>
       <p>${esc(r.serviceName)} com ${esc(r.barberName)} — ${esc(r.date)} às ${esc(r.time)}.<br/>
-      ${esc(r.shopName)} · ${BRL(r.priceCents)} · ${r.paymentMethod === "cartao" ? "Cartão" : "Pix"}</p>${payBox}</div>`;
+      ${esc(r.shopName)} · ${BRL(r.priceCents)} · ${r.paymentMethod === "cartao" ? "Cartão" : "Pix"}</p>${payBox}
+      <p><a href="?avaliacoes=${esc(slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
     const copyBtn = document.getElementById("bk-pix-copy");
     if (copyBtn) copyBtn.onclick = async () => { await navigator.clipboard?.writeText(r.pixKey); msg("Chave Pix copiada.", "ok"); };
     // Refresh taken slots so the booked time disappears immediately.
@@ -325,6 +327,61 @@ async function renderSettings() {
   };
 }
 
+// -------------------------------------------------------------- reviews ---
+// Public reviews page (?avaliacoes=<slug>): clients rate a service 1-5
+// stars and leave a comment. No login, no phone collected.
+async function renderReviews() {
+  sub.textContent = "Avaliações";
+  document.getElementById("btn-panel").style.display = "none";
+  const rslug = params.get("avaliacoes");
+  show(`<div class="card"><p class="muted">Carregando avaliações…</p></div>`);
+  const load = async () => {
+    const { data, error } = await supabase.rpc("get_reviews", { p_slug: rslug });
+    if (error || !data || !data.found) return null;
+    return data;
+  };
+  const data = await load();
+  if (!data) {
+    show(`<div class="card"><h1>Avaliações indisponíveis</h1><p>Não encontramos a loja <code>${esc(rslug)}</code>.</p></div>`);
+    return;
+  }
+  const { shop, services, reviews, averages } = data;
+  const stars = (n) => "★".repeat(n) + "☆".repeat(5 - n);
+  const avgFor = (name) => (averages || []).find((a) => a.serviceName === name);
+  let rating = 5;
+  show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
+    <p class="muted">Avalie os serviços e deixe um comentário. As avaliações ficam visíveis nesta página.</p>
+    <h2>Média por serviço</h2>
+    ${services.map((s) => { const a = avgFor(s.name); return `<p>${esc(s.name)} — ${a ? `${stars(Math.round(Number(a.avg)))} ${String(a.avg).replace(".", ",")} (${a.count} ${Number(a.count) === 1 ? "avaliação" : "avaliações"})` : "sem avaliações ainda"}</p>`; }).join("") || "<p>Sem serviços.</p>"}
+    <a href="?agendar=${esc(shop.slug)}"><button type="button" class="ghost">Agendar horário</button></a>
+  </div>
+  <div class="card"><h2>Deixe sua avaliação</h2>
+    <label>Seu nome</label><input id="r-name" type="text" autocomplete="name" placeholder="Ex.: Maria Silva" />
+    <label>Serviço</label><select id="r-service">${services.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("")}</select>
+    <label>Nota</label><div id="r-stars" class="chips">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="chip" data-n="${n}" aria-pressed="${n === rating}">${n} ★</button>`).join("")}</div>
+    <label>Comentário</label><textarea id="r-comment" rows="3" maxlength="500" placeholder="Conte como foi o atendimento..."></textarea>
+    <button id="r-send" type="button">Enviar avaliação</button>
+  </div>
+  <div class="card"><h2>Avaliações (${reviews.length})</h2>
+    ${reviews.map((r) => `<p><strong>${stars(r.rating)}</strong> ${esc(r.serviceName)} — ${esc(r.clientName)} · ${esc(r.date)}${r.comment ? `<br/>${esc(r.comment)}` : ""}</p>`).join("") || "<p>Sem avaliações ainda. Seja o primeiro a avaliar!</p>"}
+  </div>`);
+  document.querySelectorAll("#r-stars .chip").forEach((b) => b.onclick = () => {
+    rating = Number(b.dataset.n);
+    document.querySelectorAll("#r-stars .chip").forEach((x) => x.setAttribute("aria-pressed", String(Number(x.dataset.n) === rating)));
+  });
+  document.getElementById("r-send").onclick = async () => {
+    const name = document.getElementById("r-name").value.trim();
+    const svcName = document.getElementById("r-service").value;
+    const comment = document.getElementById("r-comment").value.trim();
+    const { data: r, error: e } = await supabase.rpc("submit_review", {
+      p_slug: rslug, p_service_name: svcName, p_client_name: name,
+      p_rating: rating, p_comment: comment,
+    });
+    if (e || !r || !r.ok) return msg(esc((r && r.error) || (e && e.message) || "Não foi possível enviar."));
+    renderReviews().then(() => msg("Obrigado! Sua avaliação foi publicada.", "ok"));
+  };
+}
+
 // ---------------------------------------------------------- owner panel ---
 async function renderPanel() {
   sub.textContent = "Painel da barbearia";
@@ -362,13 +419,14 @@ async function renderPanel() {
   const shop = shops[0];
   const base = (cfg.CANONICAL_BASE || "").replace(/\/$/, "");
   const link = `${base}/?agendar=${shop.booking_slug}`;
-  const [svc, brb, appts, clients, txs, allShops] = await Promise.all([
+  const [svc, brb, appts, clients, txs, allShops, revs] = await Promise.all([
     supabase.from("services").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("barbers").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("appointments").select("*").eq("shop_id", shop.id).order("date").order("time"),
     supabase.from("clients").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("transactions").select("*").eq("shop_id", shop.id).order("date"),
     supabase.from("shops").select("monthly_price_cents,status"),
+    supabase.from("reviews").select("*").eq("shop_id", shop.id).order("created_at", { ascending: false }),
   ]);
   const mrr = (allShops.data || []).filter((s) => s.status === "active")
     .reduce((a, s) => a + (s.monthly_price_cents || 0), 0);
@@ -402,6 +460,9 @@ async function renderPanel() {
   </div>
   <div class="card"><h2>Agenda</h2><div class="tablewrap"><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Forma de pagamento</th><th></th></tr>${apptRows || "<tr><td colspan=8>Sem agendamentos.</td></tr>"}</table></div>
   <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda.</p></div>
+  <div class="card"><h2>Avaliações (${(revs.data || []).length})</h2>
+    ${(revs.data || []).map((r) => `<p><strong>${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</strong> ${esc(r.service_name)} — ${esc(r.client_name)} · ${esc(String(r.created_at).slice(0, 10))}${r.comment ? `<br/>${esc(r.comment)}` : ""} <button type="button" class="rev-del ghost" data-id="${r.id}">Excluir</button></p>`).join("") || "<p>Sem avaliações ainda.</p>"}
+    <p class="muted small">As avaliações aparecem na página pública de avaliações. Excluir remove a avaliação da página.</p></div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
     ${(brb.data || []).map((b) => `<p>${esc(b.name)}${b.specialty ? ` — ${esc(b.specialty)}` : ""} <button type="button" class="brb-del ghost" data-id="${b.id}" data-name="${esc(b.name)}">Excluir</button></p>`).join("") || "<p>Sem barbeiros.</p>"}
   </div>
@@ -432,6 +493,14 @@ async function renderPanel() {
   </div>
   <button id="p-out3" type="button" class="ghost">Sair</button>`);
   document.getElementById("p-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
+  document.querySelectorAll(".rev-del").forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm("Excluir esta avaliação? Ela some da página pública de avaliações.")) return;
+      const { error } = await supabase.from("reviews").delete().eq("id", Number(btn.dataset.id));
+      if (error) return msg(esc(error.message));
+      renderPanel();
+    };
+  });
   document.querySelectorAll(".brb-del").forEach((btn) => {
     btn.onclick = async () => {
       const id = Number(btn.dataset.id);
@@ -499,6 +568,7 @@ if (initClient()) {
   if (params.has("cadastrar")) renderSignup();
   else if (params.has("planos")) renderPlans();
   else if (params.has("configuracoes")) renderSettings();
+  else if (params.has("avaliacoes")) renderReviews();
   else if (slug) renderBooking();
   else renderPanel();
 }
