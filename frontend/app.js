@@ -320,7 +320,7 @@ async function renderPanel() {
     <a href="?planos"><button type="button" class="ghost">Ver página de Planos</button></a>
     <p class="muted small">“Compartilhar no WhatsApp” só abre o compartilhamento — quem agenda é o cliente ao tocar no link da mensagem.</p>
   </div>
-  <div class="card"><h2>Agenda</h2><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Forma de pagamento</th><th></th></tr>${apptRows || "<tr><td colspan=8>Sem agendamentos.</td></tr>"}</table>
+  <div class="card"><h2>Agenda</h2><div class="tablewrap"><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Forma de pagamento</th><th></th></tr>${apptRows || "<tr><td colspan=8>Sem agendamentos.</td></tr>"}</table></div>
   <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda.</p></div>
   <div class="card"><h2>Pagamento do cliente</h2>
     <label>Chave Pix (mostrada ao cliente que escolher Pix)</label><input id="p-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />

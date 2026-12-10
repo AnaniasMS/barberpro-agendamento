@@ -29,3 +29,20 @@ table { width:100%; border-collapse:collapse; font-size:14px; }
 td, th { text-align:left; padding:6px 4px; border-bottom:1px solid var(--line); }
 th { color:var(--accent); }
 code { word-break:break-all; background:var(--gold-soft); padding:2px 6px; border-radius:6px; }
+
+/* --- responsivo (celular) --- */
+.tablewrap { overflow-x:auto; -webkit-overflow-scrolling:touch; margin:0 -4px; padding:0 4px; }
+.tablewrap table { min-width:620px; }
+@media (max-width: 600px) {
+  .wrap { padding:12px; }
+  .topbar { flex-wrap:wrap; gap:8px; padding:10px 12px; }
+  .topbar strong { font-size:17px; }
+  #topbar-sub { flex-basis:100%; order:3; font-size:13px; }
+  h1 { font-size:20px; }
+  .card { padding:14px; margin:10px 0; }
+  button { width:100%; min-height:44px; }
+  .topbar button, .linkbtn, .chip, table button { width:auto; min-height:0; }
+  .chip { min-height:44px; padding:10px 14px; }
+  input, select { min-height:44px; font-size:16px; }
+  table { font-size:13px; }
+}
