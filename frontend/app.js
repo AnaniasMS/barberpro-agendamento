@@ -296,6 +296,15 @@ async function renderPanel() {
   const revenue = (txs.data || []).filter((t) => t.kind === "receita")
     .reduce((a, t) => a + t.amount_cents, 0);
   const money = (c) => BRL(c);
+  // C3: barber limit per plan (Starter 1, Pro 3, Premium unlimited).
+  // Existing barbers are grandfathered: a shop already over its limit keeps
+  // them, but cannot add another one until it upgrades (or removes one).
+  const barberLimit = shop.plan === "starter" ? 1 : shop.plan === "pro" ? 3 : null;
+  const barberCount = (brb.data || []).filter((b) => b.active !== false).length;
+  const barberAtLimit = barberLimit !== null && barberCount >= barberLimit;
+  const barberLimitText = barberLimit === null
+    ? `Plano Premium: barbeiros ilimitados — você tem ${barberCount}.`
+    : `Plano ${esc(shop.plan)}: limite de ${barberLimit} barbeiro${barberLimit > 1 ? "s" : ""} — você tem ${barberCount}.`;
   const apptRows = (appts.data || []).map((a) => `<tr><td>${esc(a.date)} ${esc(a.time)}</td>
     <td>${esc(a.client_name)}</td><td>${esc(a.service_name)}</td><td>${esc(a.barber_name)}</td>
     <td>${a.source === "online" ? "Veio do link" : "Painel"}</td><td>${esc(a.status)}</td>
@@ -339,11 +348,12 @@ async function renderPanel() {
     <p class="muted small">Depois de salvar, o valor e a duração novos já aparecem para o cliente na página de agendamento.</p>
   </div>
   <div class="card"><h2>Adicionar barbeiro</h2>
+    <p class="muted small">${barberLimitText}${barberAtLimit ? " Limite atingido — para adicionar outro barbeiro, troque de plano." : ""}</p>
     <label>Nome</label><input id="b-name" type="text" placeholder="Ex.: Carlos Silva" />
     <label>Especialidade</label><input id="b-specialty" type="text" placeholder="Ex.: Corte Degradê" />
     <label>Telefone / WhatsApp</label><input id="b-phone" type="tel" placeholder="Ex.: 18999999999" />
     <label>Comissão (%)</label><input id="b-commission" type="number" min="0" max="100" step="1" value="40" />
-    <button id="b-add" type="button">Adicionar barbeiro</button>
+    <button id="b-add" type="button" ${barberAtLimit ? "disabled" : ""}>Adicionar barbeiro</button>
     <p class="muted small">Depois de adicionar, o barbeiro já aparece para o cliente na página de agendamento.</p>
   </div>
   <button id="p-out3" type="button" class="ghost">Sair</button>`);
@@ -387,6 +397,7 @@ async function renderPanel() {
     const phone = document.getElementById("b-phone").value.trim();
     const commission = Number(document.getElementById("b-commission").value) || 40;
     if (!name) return msg("Informe o nome do barbeiro.");
+    if (barberAtLimit) return msg("Limite do plano atingido. Troque de plano para adicionar outro barbeiro.");
     const { error } = await supabase.from("barbers").insert({ shop_id: shop.id, name, specialty, phone, commission_pct: commission });
     if (error) return msg(esc(error.message));
     renderPanel();
