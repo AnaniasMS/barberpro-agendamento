@@ -138,8 +138,10 @@ async function renderBooking() {
       ? (r.cardPaymentUrl
         ? `<p>Pague com cartão no link seguro:</p><a href="${esc(r.cardPaymentUrl)}" target="_blank" rel="noopener"><button type="button">Pagar com cartão — ${BRL(r.priceCents)}</button></a>`
         : `<p>Você pode pagar com cartão na maquininha da barbearia.</p>`)
-      : (r.pixKey
-        ? `<p>Pague via Pix com a chave abaixo:</p><p>Chave Pix: <code id="bk-pix-key">${esc(r.pixKey)}</code></p><button id="bk-pix-copy" type="button">Copiar chave Pix</button>
+      : ((r.pixKey || r.pixKeyPhone)
+        ? `<p>Pague via Pix com uma das chaves abaixo:</p>
+           ${r.pixKey ? `<p>Chave Pix (e-mail): <code id="bk-pix-key">${esc(r.pixKey)}</code></p><button id="bk-pix-copy" type="button">Copiar chave Pix (e-mail)</button>` : ""}
+           ${r.pixKeyPhone ? `<p>Chave Pix (celular): <code id="bk-pix-phone">${esc(r.pixKeyPhone)}</code></p><button id="bk-pix-phone-copy" type="button">Copiar chave Pix (celular)</button>` : ""}
            <a href="https://wa.me/${waNum}?text=${waText}" target="_blank" rel="noopener"><button type="button" class="ghost">Já paguei, enviar comprovante</button></a>`
         : `<p>Pague via Pix na barbearia.</p>`);
     res.innerHTML = `<div class="card ok"><h2>Agendamento confirmado</h2>
@@ -148,6 +150,8 @@ async function renderBooking() {
       <p><a href="?avaliacoes=${esc(slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
     const copyBtn = document.getElementById("bk-pix-copy");
     if (copyBtn) copyBtn.onclick = async () => { await navigator.clipboard?.writeText(r.pixKey); msg("Chave Pix copiada.", "ok"); };
+    const copyPhoneBtn = document.getElementById("bk-pix-phone-copy");
+    if (copyPhoneBtn) copyPhoneBtn.onclick = async () => { await navigator.clipboard?.writeText(r.pixKeyPhone); msg("Chave Pix (celular) copiada.", "ok"); };
     // Refresh taken slots so the booked time disappears immediately.
     const again = await supabase.rpc("get_booking_page", { p_slug: slug });
     if (again.data?.found) { taken.splice(0, taken.length, ...again.data.taken); time = ""; renderTimes(); }
@@ -234,7 +238,9 @@ function renderPlans() {
   <div class="card"><h2>Pagar via Pix no PicPay</h2>
     <p>Depois dos 7 dias grátis, pague o valor do plano escolhido com a chave Pix abaixo e envie o comprovante no WhatsApp para mantermos a sua barbearia ativa.</p>
     <p>Chave Pix (e-mail): <code id="pix-key">ananias-matias@hotmail.com</code></p>
-    <button id="pix-copy" type="button">Copiar chave Pix</button>
+    <button id="pix-copy" type="button">Copiar chave Pix (e-mail)</button>
+    <p>Chave Pix (celular): <code id="pix-key-phone">18998148364</code></p>
+    <button id="pix-phone-copy" type="button">Copiar chave Pix (celular)</button>
     <p class="muted small">Starter — R$ 49,00 · Pro — R$ 99,00 · Premium — R$ 199,00</p>
     <a href="https://wa.me/5518998148364?text=${encodeURIComponent("Olá! Paguei o BarberPro via Pix e segue o comprovante.")}" target="_blank" rel="noopener"><button type="button" class="ghost">Já paguei, enviar comprovante</button></a>
   </div>
@@ -247,6 +253,7 @@ function renderPlans() {
   <button id="p-back" type="button" class="ghost">Voltar</button></div>`);
   document.getElementById("p-back").onclick = () => { location.href = location.pathname; };
   document.getElementById("pix-copy").onclick = async () => { await navigator.clipboard?.writeText("ananias-matias@hotmail.com"); msg("Chave Pix copiada.", "ok"); };
+  document.getElementById("pix-phone-copy").onclick = async () => { await navigator.clipboard?.writeText("18998148364"); msg("Chave Pix (celular) copiada.", "ok"); };
 }
 
 // ------------------------------------------------------------- settings ---
@@ -301,7 +308,8 @@ async function renderSettings() {
     <p class="muted small">Os horários de agendamento são oferecidos de 30 em 30 minutos dentro desse intervalo, e o último horário é o que permite terminar o serviço até o fechamento.</p>
   </div>
   <div class="card"><h2>Pagamento do cliente</h2>
-    <label>Chave Pix (mostrada ao cliente que escolher Pix)</label><input id="c-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />
+    <label>Chave Pix (e-mail — mostrada ao cliente que escolher Pix)</label><input id="c-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />
+    <label>Chave Pix (celular — mostrada ao cliente que escolher Pix)</label><input id="c-pix-phone" type="tel" value="${esc(shop.pix_key_phone || "")}" placeholder="Ex.: 18998148364" />
     <label>Link de pagamento com cartão (Mercado Pago, PicPay ou outro — mostrado ao cliente que escolher Cartão)</label><input id="c-card" type="url" value="${esc(shop.card_payment_url || "")}" placeholder="Ex.: https://mpago.la/..." />
     <p class="muted small">Sem link de cartão configurado, o cliente que escolher Cartão vê “pague com cartão na maquininha da barbearia”.</p>
   </div>
@@ -315,11 +323,12 @@ async function renderSettings() {
     const open = document.getElementById("c-open").value;
     const close = document.getElementById("c-close").value;
     const pix = document.getElementById("c-pix").value.trim();
+    const pixPhone = document.getElementById("c-pix-phone").value.trim().replace(/\D/g, "");
     const card = document.getElementById("c-card").value.trim();
     if (!name) return msg("Informe o nome da barbearia.");
     if (!open || !close || open >= close) return msg("Informe abertura e fechamento válidos (abertura antes do fechamento).");
     const { error } = await supabase.from("shops").update({
-      name, city, phone, pix_key: pix, card_payment_url: card,
+      name, city, phone, pix_key: pix, pix_key_phone: pixPhone, card_payment_url: card,
       open_time: open, close_time: close,
     }).eq("id", shop.id);
     if (error) return msg(esc(error.message));
