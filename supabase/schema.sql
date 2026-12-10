@@ -157,6 +157,43 @@ create policy "owner manages own transactions"
   with check (exists (select 1 from public.shops s where s.id = transactions.shop_id and s.owner_id = auth.uid()));
 
 -- ------------------------------------------- public booking RPCs (SECURITY DEFINER)
+-- C3 (2026-12-10): barber limits per plan (Starter 1, Pro 3, Premium unlimited).
+-- Enforced by trigger so it holds for any client. Existing barbers are
+-- grandfathered: only new inserts/reactivations past the limit are blocked.
+create or replace function public.enforce_barber_plan_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_plan text;
+  v_count integer;
+  v_limit integer;
+begin
+  if tg_op = 'UPDATE' and (old.active = true or new.active = false) then
+    return new;
+  end if;
+  select plan into v_plan from public.shops where id = new.shop_id;
+  v_limit := case v_plan when 'starter' then 1 when 'pro' then 3 else null end;
+  if v_limit is null then
+    return new;
+  end if;
+  select count(*) into v_count from public.barbers
+    where shop_id = new.shop_id and active = true;
+  if v_count >= v_limit then
+    raise exception 'Limite do plano % atingido: no maximo % barbeiro(s). Troque de plano para adicionar outro barbeiro.', v_plan, v_limit;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_barber_plan_limit on public.barbers;
+create trigger trg_barber_plan_limit
+  before insert or update of active on public.barbers
+  for each row execute function public.enforce_barber_plan_limit();
+
+-- ------------------------------------------- public booking RPCs (SECURITY DEFINER)
 -- get_booking_page: everything the public page needs, no client PII.
 create or replace function public.get_booking_page(p_slug text)
 returns jsonb
