@@ -113,22 +113,14 @@ alter table public.transactions enable row level security;
 -- Public (anon) reads: only the shop's public identity, and only when the
 -- booking link is enabled. No owner email/phone is exposed here beyond the
 -- shop phone shown on the booking page (same as the original panel).
-create policy "anon reads enabled shops (public)"
-  on public.shops for select to anon
-  using (booking_enabled = true and status in ('trial','active'));
-
+-- Anon has NO direct read on shops or barbers: a direct read used to leak
+-- the owner's email/phone, the Pix key, barber phones and commissions.
+-- The public booking page gets only safe fields through get_booking_page().
 create policy "anon reads services of enabled shops"
   on public.services for select to anon
   using (active = true and exists (
     select 1 from public.shops s
     where s.id = services.shop_id and s.booking_enabled = true
-      and s.status in ('trial','active')));
-
-create policy "anon reads barbers of enabled shops"
-  on public.barbers for select to anon
-  using (active = true and exists (
-    select 1 from public.shops s
-    where s.id = barbers.shop_id and s.booking_enabled = true
       and s.status in ('trial','active')));
 
 -- Anon gets NO direct access to clients, appointments or transactions.
