@@ -61,10 +61,13 @@ begin
 
   select coalesce(jsonb_agg(jsonb_build_object(
       'serviceName', service_name,
-      'avg', round(avg(rating)::numeric, 1),
-      'count', count(*)
+      'avg', avg_rating,
+      'count', review_count
     ) order by service_name), '[]'::jsonb) into v_avg
-  from reviews where shop_id = v_shop.id group by service_name;
+  from (
+    select service_name, round(avg(rating)::numeric, 1) as avg_rating, count(*) as review_count
+    from reviews where shop_id = v_shop.id group by service_name
+  ) s;
 
   return jsonb_build_object(
     'found', true,
