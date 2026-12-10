@@ -29,6 +29,7 @@ create table if not exists public.shops (
   phone text not null default '',
   email text not null default '',
   pix_key text not null default '',
+  pix_key_phone text not null default '',
   card_payment_url text not null default '',
   open_time text not null default '09:00' check (open_time ~ '^[0-9]{2}:[0-9]{2}$'),
   close_time text not null default '18:00' check (close_time ~ '^[0-9]{2}:[0-9]{2}$'),
@@ -270,6 +271,7 @@ begin
       'name', v_shop.name, 'city', v_shop.city,
       'phone', v_shop.phone, 'slug', v_shop.booking_slug,
       'pixKey', v_shop.pix_key, 'cardPaymentUrl', v_shop.card_payment_url,
+      'pixKeyPhone', v_shop.pix_key_phone,
       'openTime', v_shop.open_time, 'closeTime', v_shop.close_time),
     'services', v_services,
     'barbers', v_barbers,
@@ -384,7 +386,8 @@ begin
     'barberName', v_appt.barber_name, 'date', v_appt.date::text,
     'time', v_appt.time, 'priceCents', v_appt.price_cents,
     'paymentMethod', v_appt.payment_method,
-    'pixKey', v_shop.pix_key, 'cardPaymentUrl', v_shop.card_payment_url,
+    'pixKey', v_shop.pix_key, 'pixKeyPhone', v_shop.pix_key_phone,
+    'cardPaymentUrl', v_shop.card_payment_url,
     'shopPhone', v_shop.phone
   );
 exception when unique_violation then
@@ -433,7 +436,12 @@ begin
       'avg', avg_rating,
       'count', review_count
     ) order by service_name), '[]'::jsonb) into v_avg
-  from ( select service_name, round(avg(rating)::numeric, 1) as avg_rating, count(*) as review_count from reviews where shop_id = v_shop.id group by service_name ) a;
+  from (
+    select service_name,
+      round(avg(rating)::numeric, 1) as avg_rating,
+      count(*) as review_count
+    from reviews where shop_id = v_shop.id group by service_name
+  ) a;
 
   return jsonb_build_object(
     'found', true,
