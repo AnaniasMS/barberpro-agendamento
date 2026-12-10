@@ -177,3 +177,4 @@ exception when unique_violation then
 end;
 $$;
 grant execute on function public.book_appointment(text, text, text, text, text, date, text, text)
+  to anon, authenticated;
