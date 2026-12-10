@@ -30,6 +30,8 @@ create table if not exists public.shops (
   email text not null default '',
   pix_key text not null default '',
   card_payment_url text not null default '',
+  open_time text not null default '09:00' check (open_time ~ '^[0-9]{2}:[0-9]{2}$'),
+  close_time text not null default '18:00' check (close_time ~ '^[0-9]{2}:[0-9]{2}$'),
   created_at timestamptz not null default now()
 );
 
@@ -244,7 +246,8 @@ begin
     'shop', jsonb_build_object(
       'name', v_shop.name, 'city', v_shop.city,
       'phone', v_shop.phone, 'slug', v_shop.booking_slug,
-      'pixKey', v_shop.pix_key, 'cardPaymentUrl', v_shop.card_payment_url),
+      'pixKey', v_shop.pix_key, 'cardPaymentUrl', v_shop.card_payment_url,
+      'openTime', v_shop.open_time, 'closeTime', v_shop.close_time),
     'services', v_services,
     'barbers', v_barbers,
     'taken', v_taken
@@ -269,6 +272,8 @@ declare
   v_service services%rowtype;
   v_client_id bigint;
   v_appt appointments%rowtype;
+  v_open_min integer;
+  v_close_min integer;
 begin
   if length(btrim(coalesce(p_client_name,''))) < 2 then
     return jsonb_build_object('ok', false, 'error', 'Informe o nome do cliente.');
@@ -309,10 +314,13 @@ begin
     return jsonb_build_object('ok', false, 'error', 'Barbeiro não encontrado.');
   end if;
 
-  -- Time must be on the 09:00–18:00 grid, every 30 min, and the service must end by 18:00.
-  if (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) < 9 * 60
+  -- Time must be on the shop's open..close grid, every 30 min, and the
+  -- service must end by closing time.
+  v_open_min := split_part(v_shop.open_time, ':', 1)::int * 60 + split_part(v_shop.open_time, ':', 2)::int;
+  v_close_min := split_part(v_shop.close_time, ':', 1)::int * 60 + split_part(v_shop.close_time, ':', 2)::int;
+  if (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) < v_open_min
      or (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) % 30 <> 0
-     or (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) + v_service.duration_min > 18 * 60 then
+     or (split_part(p_time, ':', 1)::int * 60 + split_part(p_time, ':', 2)::int) + v_service.duration_min > v_close_min then
     return jsonb_build_object('ok', false, 'error', 'Horário inválido.');
   end if;
 
