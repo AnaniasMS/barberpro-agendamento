@@ -15,15 +15,15 @@ const params = new URLSearchParams(location.search);
 const slug = params.get("agendar") || (location.hash.match(/#agendar\/([\w-]+)/) || [])[1] || null;
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
-// Working hours for the public page: 09:00–18:00, every 30 min.
+// Working hours for the public page: the shop's open..close time, every 30 min.
 // Taken slots are removed; the RPC / unique index is the final guard.
 // Times already passed today are not offered for booking.
-function slotsFor(dateISO, durationMin, taken) {
+function slotsFor(dateISO, durationMin, taken, openMin = 9 * 60, closeMin = 18 * 60) {
   const out = [];
   const now = new Date();
   const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const nowMin = now.getHours() * 60 + now.getMinutes();
-  for (let m = 9 * 60; m + durationMin <= 18 * 60; m += 30) {
+  for (let m = openMin; m + durationMin <= closeMin; m += 30) {
     if (dateISO === todayLocal && m <= nowMin) continue;
     const hh = String(Math.floor(m / 60)).padStart(2, "0");
     const mm = String(m % 60).padStart(2, "0");
@@ -103,7 +103,8 @@ async function renderBooking() {
     const brb = document.getElementById("f-barber").value;
     const d = document.getElementById("f-date").value;
     const takenForBarber = taken.filter((x) => x.barberName === brb);
-    const list = slotsFor(d, svc.durationMin, takenForBarber);
+    const toMin = (t) => Number(String(t || "09:00").slice(0, 2)) * 60 + Number(String(t || "09:00").slice(3, 5));
+    const list = slotsFor(d, svc.durationMin, takenForBarber, toMin(shop.openTime), toMin(shop.closeTime));
     document.getElementById("f-times").innerHTML = list.length
       ? list.map((t) => `<button type="button" class="chip" data-t="${t}" aria-pressed="${t === time}">${t}</button>`).join("")
       : `<p class="muted">Sem horários livres neste dia.</p>`;
@@ -246,6 +247,84 @@ function renderPlans() {
   document.getElementById("pix-copy").onclick = async () => { await navigator.clipboard?.writeText("ananias-matias@hotmail.com"); msg("Chave Pix copiada.", "ok"); };
 }
 
+// ------------------------------------------------------------- settings ---
+// Owner settings page (?configuracoes): shop data, working hours, client
+// payment (Pix key / card link) and current plan. Login required.
+async function renderSettings() {
+  sub.textContent = "Configurações";
+  document.getElementById("btn-panel").style.display = "";
+  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    show(`<div class="card"><h1>Entrar para ver as configurações</h1>
+      <p class="muted">Use o e-mail e a senha do painel da barbearia.</p>
+      <label>E-mail</label><input id="p-email" type="email" />
+      <label>Senha</label><input id="p-pass" type="password" />
+      <button id="p-login" type="button">Entrar</button>
+    </div>`);
+    document.getElementById("p-login").onclick = async () => {
+      const { error } = await supabase.auth.signInWithPassword({
+        email: document.getElementById("p-email").value,
+        password: document.getElementById("p-pass").value,
+      });
+      if (error) return msg(esc(error.message));
+      renderSettings();
+    };
+    return;
+  }
+  const { data: shops } = await supabase.from("shops").select("*").order("id");
+  if (!shops?.length) {
+    show(`<div class="card"><h1>Nenhuma loja ligada a este login</h1>
+      <p>Ligue a loja ao seu usuário no Supabase (veja o README §3).</p>
+      <a href="${location.pathname}"><button type="button" class="ghost">Voltar ao painel</button></a></div>`);
+    return;
+  }
+  const shop = shops[0];
+  const base = (cfg.CANONICAL_BASE || "").replace(/\/$/, "");
+  const link = `${base}/?agendar=${shop.booking_slug}`;
+  const planNames = { starter: "Starter", pro: "Pro", premium: "Premium" };
+  show(`<div class="card"><h1>Configurações</h1>
+    <p class="muted">Plano ${esc(planNames[shop.plan] || shop.plan)} · ${esc(shop.status)} · ${BRL(shop.monthly_price_cents)}/mês — <a href="?planos">Ver planos</a></p>
+    <p>Link de agendamento: <code>${esc(link)}</code></p>
+    <button id="c-copy" type="button">Copiar link</button>
+  </div>
+  <div class="card"><h2>Dados da loja</h2>
+    <label>Nome da barbearia</label><input id="c-name" type="text" value="${esc(shop.name)}" />
+    <label>Cidade</label><input id="c-city" type="text" value="${esc(shop.city)}" />
+    <label>Telefone / WhatsApp da loja</label><input id="c-phone" type="tel" value="${esc(shop.phone || "")}" placeholder="Ex.: 18999999999" />
+  </div>
+  <div class="card"><h2>Horário de funcionamento</h2>
+    <label>Abertura</label><input id="c-open" type="time" value="${esc(shop.open_time || "09:00")}" />
+    <label>Fechamento</label><input id="c-close" type="time" value="${esc(shop.close_time || "18:00")}" />
+    <p class="muted small">Os horários de agendamento são oferecidos de 30 em 30 minutos dentro desse intervalo, e o último horário é o que permite terminar o serviço até o fechamento.</p>
+  </div>
+  <div class="card"><h2>Pagamento do cliente</h2>
+    <label>Chave Pix (mostrada ao cliente que escolher Pix)</label><input id="c-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />
+    <label>Link de pagamento com cartão (Mercado Pago, PicPay ou outro — mostrado ao cliente que escolher Cartão)</label><input id="c-card" type="url" value="${esc(shop.card_payment_url || "")}" placeholder="Ex.: https://mpago.la/..." />
+    <p class="muted small">Sem link de cartão configurado, o cliente que escolher Cartão vê “pague com cartão na maquininha da barbearia”.</p>
+  </div>
+  <button id="c-save" type="button">Salvar configurações</button>
+  <a href="${location.pathname}"><button type="button" class="ghost">Voltar ao painel</button></a>`);
+  document.getElementById("c-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
+  document.getElementById("c-save").onclick = async () => {
+    const name = document.getElementById("c-name").value.trim();
+    const city = document.getElementById("c-city").value.trim();
+    const phone = document.getElementById("c-phone").value.trim();
+    const open = document.getElementById("c-open").value;
+    const close = document.getElementById("c-close").value;
+    const pix = document.getElementById("c-pix").value.trim();
+    const card = document.getElementById("c-card").value.trim();
+    if (!name) return msg("Informe o nome da barbearia.");
+    if (!open || !close || open >= close) return msg("Informe abertura e fechamento válidos (abertura antes do fechamento).");
+    const { error } = await supabase.from("shops").update({
+      name, city, phone, pix_key: pix, card_payment_url: card,
+      open_time: open, close_time: close,
+    }).eq("id", shop.id);
+    if (error) return msg(esc(error.message));
+    msg("Configurações salvas.", "ok");
+  };
+}
+
 // ---------------------------------------------------------- owner panel ---
 async function renderPanel() {
   sub.textContent = "Painel da barbearia";
@@ -318,16 +397,11 @@ async function renderPanel() {
     <button id="p-copy" type="button">Copiar link</button>
     <a href="https://wa.me/?text=${encodeURIComponent("Agende online: " + link)}" target="_blank" rel="noopener"><button type="button" class="ghost">Compartilhar no WhatsApp</button></a>
     <a href="?planos"><button type="button" class="ghost">Ver página de Planos</button></a>
+    <a href="?configuracoes"><button type="button" class="ghost">Configurações</button></a>
     <p class="muted small">“Compartilhar no WhatsApp” só abre o compartilhamento — quem agenda é o cliente ao tocar no link da mensagem.</p>
   </div>
   <div class="card"><h2>Agenda</h2><div class="tablewrap"><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Forma de pagamento</th><th></th></tr>${apptRows || "<tr><td colspan=8>Sem agendamentos.</td></tr>"}</table></div>
   <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda.</p></div>
-  <div class="card"><h2>Pagamento do cliente</h2>
-    <label>Chave Pix (mostrada ao cliente que escolher Pix)</label><input id="p-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />
-    <label>Link de pagamento com cartão (Mercado Pago, PicPay ou outro — mostrado ao cliente que escolher Cartão)</label><input id="p-card" type="url" value="${esc(shop.card_payment_url || "")}" placeholder="Ex.: https://mpago.la/..." />
-    <button id="p-pay-save" type="button">Salvar formas de pagamento</button>
-    <p class="muted small">Sem link de cartão configurado, o cliente que escolher Cartão vê “pague com cartão na maquininha da barbearia”.</p>
-  </div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
     ${(brb.data || []).map((b) => `<p>${esc(b.name)}${b.specialty ? ` — ${esc(b.specialty)}` : ""} <button type="button" class="brb-del ghost" data-id="${b.id}" data-name="${esc(b.name)}">Excluir</button></p>`).join("") || "<p>Sem barbeiros.</p>"}
   </div>
@@ -358,13 +432,6 @@ async function renderPanel() {
   </div>
   <button id="p-out3" type="button" class="ghost">Sair</button>`);
   document.getElementById("p-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
-  document.getElementById("p-pay-save").onclick = async () => {
-    const pix = document.getElementById("p-pix").value.trim();
-    const card = document.getElementById("p-card").value.trim();
-    const { error } = await supabase.from("shops").update({ pix_key: pix, card_payment_url: card }).eq("id", shop.id);
-    if (error) return msg(esc(error.message));
-    msg("Formas de pagamento salvas.", "ok");
-  };
   document.querySelectorAll(".brb-del").forEach((btn) => {
     btn.onclick = async () => {
       const id = Number(btn.dataset.id);
@@ -431,6 +498,7 @@ async function renderPanel() {
 if (initClient()) {
   if (params.has("cadastrar")) renderSignup();
   else if (params.has("planos")) renderPlans();
+  else if (params.has("configuracoes")) renderSettings();
   else if (slug) renderBooking();
   else renderPanel();
 }
