@@ -1,6 +1,8 @@
 // BarberPro — standalone frontend (static hosting + Supabase)
 // Routes:
-//   /<slug>           public booking page, short link (slug = shop name)
+//   /<slug>           public booking page, short link (slug = shop name;
+//                     a shop may also have a booking_alias link, resolved
+//                     server-side to the same shop, e.g. /brenobarberpremium)
 //   ?agendar=<slug>   same page, legacy link (still works)
 //   #agendar/<slug>   same page, legacy hash link (still works)
 //   (no query)        owner panel (Supabase Auth email/password or Google)
@@ -254,7 +256,7 @@ async function renderBooking() {
     </select>
     <button id="f-book" type="button">Confirmar agendamento</button>
     <p class="muted small">A reserva cai na Agenda da loja com o selo “Veio do link” e você é cadastrado automaticamente.</p>
-    <p>Já foi atendido? <a href="${esc(bookingLink(slug))}?avaliacoes=${esc(slug)}">Avalie os serviços e deixe um comentário</a></p>
+    <p>Já foi atendido? <a href="${esc(bookingLink(shop.slug))}?avaliacoes=${esc(shop.slug)}">Avalie os serviços e deixe um comentário</a></p>
   </div><div id="f-result"></div>`);
 
   const renderTimes = () => {
@@ -309,7 +311,7 @@ async function renderBooking() {
     res.innerHTML = `<div class="card ok"><h2>Agendamento confirmado</h2>
       <p>${esc(r.serviceName)} com ${esc(r.barberName)} — ${fmtDate(r.date)} às ${esc(r.time)}.<br/>
       ${esc(r.shopName)} · ${BRL(r.priceCents)} · ${r.paymentMethod === "cartao" ? "Cartão" : "Pix"}</p>${payBox}
-      <p><a href="${esc(bookingLink(slug))}?avaliacoes=${esc(slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
+      <p><a href="${esc(bookingLink(shop.slug))}?avaliacoes=${esc(shop.slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
     const copyBtn = document.getElementById("bk-pix-copy");
     if (copyBtn) copyBtn.onclick = async () => { await navigator.clipboard?.writeText(r.pixKey); msg("Chave Pix copiada.", "ok"); };
     const copyPhoneBtn = document.getElementById("bk-pix-phone-copy");
@@ -618,7 +620,7 @@ async function renderReviews() {
     const svcId = Number(document.getElementById("r-service").value);
     const comment = document.getElementById("r-comment").value.trim();
     const { data: r, error: e } = await supabase.rpc("submit_review_v2", {
-      p_slug: rslug, p_service_id: svcId, p_client_name: name,
+      p_slug: shop.slug, p_service_id: svcId, p_client_name: name,
       p_rating: rating, p_comment: comment,
     });
     if (e) return msg("Sem conexão com o servidor. Verifique a internet e tente de novo.");
