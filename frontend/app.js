@@ -213,6 +213,21 @@ function initClient() {
 }
 
 // ------------------------------------------------------- public booking ---
+// "Como chegar": mapa do Google incorporado (sem chave) + rota.
+// Com endereço cadastrado busca endereço+cidade; sem, nome+cidade.
+function mapCardHtml(shop) {
+  const query = [shop.address, shop.city].filter((x) => String(x || "").trim()).join(", ")
+    || [shop.name, shop.city].filter(Boolean).join(", ");
+  const q = encodeURIComponent(query);
+  return `<div class="card"><h2>Como chegar</h2>
+    ${shop.address ? `<p>${esc(shop.address)}${shop.city ? ` — ${esc(shop.city)}` : ""}</p>` : `<p class="muted">${esc(shop.name)}${shop.city ? ` — ${esc(shop.city)}` : ""}</p>`}
+    <iframe title="Mapa de como chegar" src="https://www.google.com/maps?q=${q}&output=embed"
+      style="width:100%;height:320px;border:0;border-radius:12px" loading="lazy"
+      referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe>
+    <a href="https://www.google.com/maps/dir/?api=1&destination=${q}" target="_blank" rel="noopener"><button type="button">Abrir no Google Maps / Traçar rota</button></a>
+  </div>`;
+}
+
 async function renderBooking() {
   sub.textContent = "Agendamento online";
   // Client booking page: do not show the owner Panel button.
@@ -236,7 +251,7 @@ async function renderBooking() {
     show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
       <p>${!barbers.length
         ? "Ainda não há barbeiro cadastrado para agendamento online nesta loja."
-        : "Ainda não há serviços para agendamento online nesta loja."}</p></div>`);
+        : "Ainda não há serviços para agendamento online nesta loja."}</p></div>${mapCardHtml(shop)}`);
     return;
   }
   let service = services[0], barber = barbers[0], date = todayISO(), time = "";
@@ -257,7 +272,7 @@ async function renderBooking() {
     <button id="f-book" type="button">Confirmar agendamento</button>
     <p class="muted small">A reserva cai na Agenda da loja com o selo “Veio do link” e você é cadastrado automaticamente.</p>
     <p>Já foi atendido? <a href="${esc(bookingLink(shop.slug))}?avaliacoes=${esc(shop.slug)}">Avalie os serviços e deixe um comentário</a></p>
-  </div><div id="f-result"></div>`);
+  </div><div id="f-result"></div>${mapCardHtml(shop)}`);
 
   const renderTimes = () => {
     const svc = services.find((s) => String(s.id) === document.getElementById("f-service").value) || service;
@@ -538,6 +553,7 @@ async function renderSettings() {
   <div class="card"><h2>Dados da loja</h2>
     <label>Nome da barbearia</label><input id="c-name" type="text" value="${esc(shop.name)}" />
     <label>Cidade</label><input id="c-city" type="text" value="${esc(shop.city)}" />
+    <label>Endereço (rua, número, bairro — aparece no mapa "Como chegar" do cliente)</label><input id="c-address" type="text" maxlength="200" value="${esc(shop.address || "")}" placeholder="Ex.: Rua Santo Cotini, 100, Floresta do Sul" />
     <label>Telefone / WhatsApp da loja</label><input id="c-phone" type="tel" value="${esc(shop.phone || "")}" placeholder="Ex.: 18999999999" />
   </div>
   <div class="card"><h2>Horário de funcionamento</h2>
@@ -557,6 +573,7 @@ async function renderSettings() {
   document.getElementById("c-save").onclick = async () => {
     const name = document.getElementById("c-name").value.trim();
     const city = document.getElementById("c-city").value.trim();
+    const address = document.getElementById("c-address").value.trim();
     const phone = document.getElementById("c-phone").value.trim();
     const open = document.getElementById("c-open").value;
     const close = document.getElementById("c-close").value;
@@ -567,7 +584,7 @@ async function renderSettings() {
     if (card && !isHttpsUrl(card)) return msg("O link de pagamento com cartão precisa começar com https://");
     if (!open || !close || open >= close) return msg("Informe abertura e fechamento válidos (abertura antes do fechamento).");
     const { error } = await supabase.from("shops").update({
-      name, city, phone, pix_key: pix, pix_key_phone: pixPhone, card_payment_url: card,
+      name, city, address, phone, pix_key: pix, pix_key_phone: pixPhone, card_payment_url: card,
       open_time: open, close_time: close,
     }).eq("id", shop.id);
     if (error) return msg(esc(error.message));
