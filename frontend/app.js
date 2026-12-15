@@ -36,30 +36,66 @@ function slugFromPath() {
   // On the canonical origin the app lives under appBasePath, so one extra
   // segment is the slug. Elsewhere (custom domain / local) the app is at
   // the root, so a single segment is the slug.
-  if (segments.length !== 1) return null;
+  if (segments.length < 1) return null;
+  // /<slug>/extra also opens the shop page (extra segment ignored).
   let seg = segments[0];
   try { seg = decodeURIComponent(seg); } catch { return null; }
   if (!/^[\w-]+$/.test(seg) || RESERVED_SEGMENTS.has(seg.toLowerCase())) return null;
-  return seg;
+  return seg.toLowerCase();
 }
-const slug = params.get("agendar")
-  || (location.hash.match(/#agendar\/([\w-]+)/) || [])[1]
-  || slugFromPath();
+const slug = (params.get("agendar") || "").toLowerCase()
+  || ((location.hash.match(/#agendar\/([\w-]+)/) || [])[1] || "").toLowerCase()
+  || slugFromPath()
+  || null;
 // Shareable short booking link for a shop slug.
 const bookingLink = (shopSlug) =>
   `${canonicalBase || location.origin}/${encodeURIComponent(shopSlug)}`;
 // App root (owner panel), for "Painel"/"Voltar ao painel" navigation.
 const panelHref = `${appBasePath}/`;
-const todayISO = () => new Date().toISOString().slice(0, 10);
+// "Today" in the shop's timezone (America/Sao_Paulo), not UTC: after 21h
+// local the booking page must still offer today.
+const todayISO = () => new Intl.DateTimeFormat("en-CA",
+  { timeZone: "America/Sao_Paulo" }).format(new Date());
+const fmtDate = (iso) => { const [y,m,d] = String(iso||"").slice(0,10).split("-");
+  return d ? `${d}/${m}/${y}` : String(iso||""); };
+const isHttpsUrl = (u) => /^https:\/\//i.test(String(u||"").trim());
+const ADMIN_EMAIL = "ananias-matias@hotmail.com";
+const shopBlocked = (shop) => shop && (shop.status === "suspended" ||
+  shop.status === "cancelled" ||
+  (shop.status === "trial" && shop.trial_ends_at &&
+   new Date(shop.trial_ends_at) < new Date()));
+function networkErrorCard(retryFn) {
+  show(`<div class="card"><h1>Sem conexão com o servidor</h1>
+    <p>Não foi possível carregar agora. Verifique a internet e tente de novo.</p>
+    <button id="net-retry" type="button">Tentar de novo</button></div>`);
+  document.getElementById("net-retry").onclick = retryFn;
+}
+function blockedShopCard(shop) {
+  const trial = shop.status === "trial";
+  show(`<div class="card"><h1>${trial ? "Teste grátis encerrado" : "Barbearia suspensa"}</h1>
+    <p>${trial ? "Os 7 dias grátis acabaram." : "O acesso está suspenso."}
+    Pague o plano via Pix e envie o comprovante no WhatsApp para reativar —
+    seus dados continuam guardados.</p>
+    <p>Plano ${esc(shop.plan)} — <strong>${BRL(shop.monthly_price_cents)}/mês</strong></p>
+    <p>Chave Pix (celular): <code>18998148364</code></p>
+    <button id="blk-copy" type="button">Copiar chave Pix</button>
+    <a href="https://wa.me/5518998148364?text=${encodeURIComponent("Olá! Paguei o BarberPro via Pix e segue o comprovante para reativar minha barbearia.")}" target="_blank" rel="noopener"><button type="button" class="ghost">Já paguei, enviar comprovante</button></a>
+    <a href="?planos"><button type="button" class="ghost">Ver planos</button></a>
+    <button id="blk-out" type="button" class="ghost">Sair</button></div>`);
+  document.getElementById("blk-copy").onclick = async () => { await navigator.clipboard?.writeText("18998148364"); msg("Chave Pix copiada.", "ok"); };
+  document.getElementById("blk-out").onclick = () => supabase.auth.signOut().then(renderPanel);
+}
 
 // Working hours for the public page: the shop's open..close time, every 30 min.
 // Taken slots are removed; the RPC / unique index is the final guard.
 // Times already passed today are not offered for booking.
 function slotsFor(dateISO, durationMin, taken, openMin = 9 * 60, closeMin = 18 * 60) {
   const out = [];
-  const now = new Date();
-  const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const todayLocal = todayISO();
+  const parts = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo",
+    hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
+  const nowMin = Number(parts.find((p) => p.type === "hour").value) * 60
+    + Number(parts.find((p) => p.type === "minute").value);
   for (let m = openMin; m + durationMin <= closeMin; m += 30) {
     if (dateISO === todayLocal && m <= nowMin) continue;
     const hh = String(Math.floor(m / 60)).padStart(2, "0");
@@ -87,13 +123,27 @@ function msg(html, kind = "err") { const d = document.createElement("div"); d.cl
 // Providers) e a URL do site na lista de Redirect URLs do projeto.
 const googleButtonHtml = `<p class="muted small">ou</p>
       <button id="p-google" type="button" class="ghost">Entrar com Google</button>`;
-function wireGoogleLogin() {
+function wireGoogleLogin(returnToSettings = false) {
   document.getElementById("p-google").onclick = async () => {
     const { error } = await supabase.auth.signInWithOAuth({
       provider: "google",
-      options: { redirectTo: location.origin + location.pathname },
+      options: { redirectTo: location.origin + panelHref +
+        (returnToSettings ? "?configuracoes" : "") },
     });
     if (error) return msg(esc(error.message));
+  };
+}
+const forgotHtml = `<button id="p-forgot" type="button" class="ghost">Esqueci minha senha</button>`;
+function wireForgotPassword() {
+  const btn = document.getElementById("p-forgot");
+  if (!btn) return;
+  btn.onclick = async () => {
+    const email = document.getElementById("p-email").value.trim();
+    if (!email.includes("@")) return msg("Digite o seu e-mail acima e toque em Esqueci minha senha.");
+    const { error } = await supabase.auth.resetPasswordForEmail(email,
+      { redirectTo: location.origin + panelHref });
+    if (error) return msg(esc(error.message));
+    msg("Enviamos um link para redefinir a senha para o seu e-mail.", "ok");
   };
 }
 
@@ -115,13 +165,14 @@ async function renderBooking() {
   document.getElementById("btn-panel").style.display = "none";
   show(`<div class="card"><p class="muted">Carregando a página da barbearia…</p></div>`);
   const { data, error } = await supabase.rpc("get_booking_page", { p_slug: slug });
-  if (error || !data || !data.found) {
+  if (error) return networkErrorCard(renderBooking);
+  if (!data || !data.found) {
     if (data?.trialExpired) {
       show(`<div class="card"><h1>Teste grátis encerrado</h1>
         <p>O período de teste desta barbearia acabou. Fale com a barbearia para reativar o agendamento online.</p>
         <a href="?planos"><button type="button">Ver planos</button></a></div>`);
     } else {
-      show(`<div class="card"><h1>Link indisponível</h1>
+      show(`<div class="card"><h1>${data?.suspended ? "Agendamento pausado" : "Link indisponível"}</h1>
         <p>Não encontramos a loja <code>${esc(slug)}</code>, ou o link de agendamento está desligado.</p></div>`);
     }
     return;
@@ -129,20 +180,22 @@ async function renderBooking() {
   const { shop, services, barbers, taken } = data;
   if (!services.length || !barbers.length) {
     show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
-      <p>Ainda não há serviços para agendamento online nesta loja.</p></div>`);
+      <p>${!barbers.length
+        ? "Ainda não há barbeiro cadastrado para agendamento online nesta loja."
+        : "Ainda não há serviços para agendamento online nesta loja."}</p></div>`);
     return;
   }
   let service = services[0], barber = barbers[0], date = todayISO(), time = "";
   show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
     <p class="muted">Escolha o serviço, o barbeiro, o dia e o horário livre.</p>
     <label>Serviço</label><select id="f-service">${services.map((s) =>
-      `<option value="${esc(s.name)}">${esc(s.name)} — ${BRL(s.priceCents)} · ${s.durationMin} min</option>`).join("")}</select>
+      `<option value="${s.id}">${esc(s.name)} — ${BRL(s.priceCents)} · ${s.durationMin} min</option>`).join("")}</select>
     <label>Barbeiro</label><select id="f-barber">${barbers.map((b) =>
-      `<option value="${esc(b.name)}">${esc(b.name)}</option>`).join("")}</select>
+      `<option value="${b.id}">${esc(b.name)}</option>`).join("")}</select>
     <label>Dia</label><input id="f-date" type="date" min="${todayISO()}" value="${date}" />
     <label>Horário</label><div id="f-times" class="chips"></div>
-    <label>Seu nome</label><input id="f-name" type="text" autocomplete="name" placeholder="Ex.: Maria Silva" />
-    <label>Seu WhatsApp</label><input id="f-phone" type="tel" autocomplete="tel" placeholder="Ex.: 18999999999" />
+    <label>Seu nome</label><input id="f-name" type="text" maxlength="80" autocomplete="name" placeholder="Ex.: Maria Silva" />
+    <label>Seu WhatsApp</label><input id="f-phone" type="tel" maxlength="20" autocomplete="tel" placeholder="Ex.: 18999999999" />
     <label>Pagamento</label><select id="f-pay">
       <option value="pix">Pix</option>
       <option value="cartao">Cartão de crédito/débito</option>
@@ -153,10 +206,10 @@ async function renderBooking() {
   </div><div id="f-result"></div>`);
 
   const renderTimes = () => {
-    const svc = services.find((s) => s.name === document.getElementById("f-service").value) || service;
-    const brb = document.getElementById("f-barber").value;
+    const svc = services.find((s) => String(s.id) === document.getElementById("f-service").value) || service;
+    const brbId = Number(document.getElementById("f-barber").value);
     const d = document.getElementById("f-date").value;
-    const takenForBarber = taken.filter((x) => x.barberName === brb);
+    const takenForBarber = taken.filter((x) => x.barberId === brbId);
     const toMin = (t) => Number(String(t || "09:00").slice(0, 2)) * 60 + Number(String(t || "09:00").slice(3, 5));
     const list = slotsFor(d, svc.durationMin, takenForBarber, toMin(shop.openTime), toMin(shop.closeTime));
     document.getElementById("f-times").innerHTML = list.length
@@ -173,22 +226,26 @@ async function renderBooking() {
   document.getElementById("f-book").onclick = async () => {
     const name = document.getElementById("f-name").value.trim();
     const phone = document.getElementById("f-phone").value.trim();
-    const svc = document.getElementById("f-service").value;
-    const brb = document.getElementById("f-barber").value;
+    const svcId = Number(document.getElementById("f-service").value);
+    const brbId = Number(document.getElementById("f-barber").value);
     const d = document.getElementById("f-date").value;
     if (!time) return msg("Escolha um horário livre.");
     const pay = document.getElementById("f-pay").value;
-    const { data: r, error: e } = await supabase.rpc("book_appointment", {
+    const bookBtn = document.getElementById("f-book");
+    bookBtn.disabled = true;
+    const { data: r, error: e } = await supabase.rpc("book_appointment_v2", {
       p_slug: slug, p_client_name: name, p_client_phone: phone,
-      p_service_name: svc, p_barber_name: brb, p_date: d, p_time: time,
+      p_service_id: svcId, p_barber_id: brbId, p_date: d, p_time: time,
       p_payment_method: pay,
     });
+    bookBtn.disabled = false;
+    if (e) return msg("Sem conexão com o servidor. Verifique a internet e tente de novo.");
     const res = document.getElementById("f-result");
-    if (e || !r || !r.ok) return msg(esc((r && r.error) || (e && e.message) || "Não foi possível confirmar."));
+    if (!r || !r.ok) return msg(esc((r && r.error) || "Não foi possível confirmar."));
     const waNum = "55" + String(r.shopPhone || "").replace(/\D/g, "");
-    const waText = encodeURIComponent(`Olá! Agendei ${r.serviceName} em ${r.date} às ${r.time} e segue o comprovante do pagamento.`);
+    const waText = encodeURIComponent(`Olá! Agendei ${r.serviceName} em ${fmtDate(r.date)} às ${r.time} e segue o comprovante do pagamento.`);
     const payBox = r.paymentMethod === "cartao"
-      ? (r.cardPaymentUrl
+      ? (isHttpsUrl(r.cardPaymentUrl)
         ? `<p>Pague com cartão no link seguro:</p><a href="${esc(r.cardPaymentUrl)}" target="_blank" rel="noopener"><button type="button">Pagar com cartão — ${BRL(r.priceCents)}</button></a>`
         : `<p>Você pode pagar com cartão na maquininha da barbearia.</p>`)
       : ((r.pixKey || r.pixKeyPhone)
@@ -198,7 +255,7 @@ async function renderBooking() {
            <a href="https://wa.me/${waNum}?text=${waText}" target="_blank" rel="noopener"><button type="button" class="ghost">Já paguei, enviar comprovante</button></a>`
         : `<p>Pague via Pix na barbearia.</p>`);
     res.innerHTML = `<div class="card ok"><h2>Agendamento confirmado</h2>
-      <p>${esc(r.serviceName)} com ${esc(r.barberName)} — ${esc(r.date)} às ${esc(r.time)}.<br/>
+      <p>${esc(r.serviceName)} com ${esc(r.barberName)} — ${fmtDate(r.date)} às ${esc(r.time)}.<br/>
       ${esc(r.shopName)} · ${BRL(r.priceCents)} · ${r.paymentMethod === "cartao" ? "Cartão" : "Pix"}</p>${payBox}
       <p><a href="${esc(bookingLink(slug))}?avaliacoes=${esc(slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
     const copyBtn = document.getElementById("bk-pix-copy");
@@ -212,23 +269,84 @@ async function renderBooking() {
 }
 
 // ---------------------------------------------------------- shop signup ---
-// C1: self-service signup — creates the owner Auth account and the shop with
-// a 7-day trial (trial_ends_at). No manual SQL/Auth work per sale.
-function renderSignup() {
+// Self-service signup. The shop is created by the create_shop RPC
+// (SECURITY DEFINER): status/trial/price/slug are forced server-side,
+// slug comes from the shop name with -2,-3 suffix on collision.
+// If e-mail confirmation is on, the shop data waits in localStorage and
+// the shop is created automatically at the first login (resume).
+const PENDING_SHOP_KEY = "barberpro_pending_shop";
+async function createShopFromForm(data) {
+  const { data: r, error } = await supabase.rpc("create_shop", {
+    p_name: data.shopName, p_city: data.city, p_owner_name: data.ownerName,
+    p_phone: data.phone, p_plan: data.plan,
+  });
+  if (error) return { ok: false, error: "Sem conexão com o servidor. Tente de novo." };
+  return r;
+}
+async function resumePendingShop() {
+  let pending = null;
+  try { pending = JSON.parse(localStorage.getItem(PENDING_SHOP_KEY) || "null"); } catch { pending = null; }
+  if (!pending) return false;
+  const r = await createShopFromForm(pending);
+  if (r?.ok) { localStorage.removeItem(PENDING_SHOP_KEY); return true; }
+  return false;
+}
+// Shop form for an already logged-in user with no shop yet (Google login
+// or resumed signup): same fields, no e-mail/password.
+function renderCreateShopForm(session) {
+  const names = { starter: "Starter", pro: "Pro", premium: "Premium" };
+  show(`<div class="card"><h1>Criar minha barbearia — 7 dias grátis</h1>
+    <p class="muted">Você já entrou com ${esc(session.user.email || "sua conta")}.
+    Preencha os dados da barbearia para começar o teste grátis.</p>
+    <label>Nome da barbearia</label><input id="su-shop" type="text" maxlength="80" placeholder="Ex.: Barbearia do João" />
+    <label>Cidade</label><input id="su-city" type="text" maxlength="80" placeholder="Ex.: Floresta do Sul" />
+    <label>Seu nome</label><input id="su-name" type="text" maxlength="80" autocomplete="name" placeholder="Ex.: João Silva" />
+    <label>Seu WhatsApp</label><input id="su-phone" type="tel" maxlength="20" autocomplete="tel" placeholder="Ex.: 18999999999" />
+    <label>Plano</label><select id="su-plan">
+      <option value="starter">Starter — R$ 49/mês</option>
+      <option value="pro">Pro — R$ 99/mês</option>
+      <option value="premium">Premium — R$ 199/mês</option>
+    </select>
+    <button id="su-go" type="button">Criar barbearia e começar o teste grátis</button>
+    <button id="su-out" type="button" class="ghost">Sair</button>
+  </div><div id="su-result"></div>`);
+  document.getElementById("su-out").onclick = () => supabase.auth.signOut().then(renderPanel);
+  document.getElementById("su-go").onclick = async () => {
+    const data = {
+      shopName: document.getElementById("su-shop").value.trim(),
+      city: document.getElementById("su-city").value.trim(),
+      ownerName: document.getElementById("su-name").value.trim(),
+      phone: document.getElementById("su-phone").value.trim(),
+      plan: document.getElementById("su-plan").value,
+    };
+    if (data.shopName.length < 2) return msg("Informe o nome da barbearia.");
+    if (data.ownerName.length < 2) return msg("Informe o seu nome.");
+    const btn = document.getElementById("su-go"); btn.disabled = true;
+    const r = await createShopFromForm(data);
+    btn.disabled = false;
+    if (!r?.ok) return msg(esc(r?.error || "Não foi possível criar a barbearia."));
+    document.getElementById("su-result").innerHTML = `<div class="card ok">
+      <h2>Barbearia criada — teste grátis até ${fmtDate(String(r.trialEndsAt).slice(0,10))}</h2>
+      <p>Plano ${esc(names[r.plan] || r.plan)}. Seu link de agendamento:</p>
+      <p><code>${esc(bookingLink(r.slug))}</code></p>
+      <p>Abrindo o painel para cadastrar serviços e barbeiros…</p></div>`;
+    setTimeout(() => { location.href = panelHref; }, 1200);
+  };
+}
+async function renderSignup() {
   sub.textContent = "Criar minha barbearia";
   document.getElementById("btn-panel").style.display = "";
   document.getElementById("btn-panel").onclick = () => { location.href = panelHref; };
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session) return renderCreateShopForm(session);
   const plan = params.get("plano") || "starter";
-  const prices = { starter: 4900, pro: 9900, premium: 19900 };
   const names = { starter: "Starter", pro: "Pro", premium: "Premium" };
-  const slugify = (s) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "minha-barbearia";
   show(`<div class="card"><h1>Criar minha barbearia — 7 dias grátis</h1>
     <p class="muted">Preencha os dados e comece o teste grátis agora. Depois dos 7 dias, pague via Pix para manter a barbearia ativa.</p>
-    <label>Nome da barbearia</label><input id="su-shop" type="text" placeholder="Ex.: Barbearia do João" />
-    <label>Cidade</label><input id="su-city" type="text" placeholder="Ex.: Floresta do Sul" />
-    <label>Seu nome</label><input id="su-name" type="text" autocomplete="name" placeholder="Ex.: João Silva" />
-    <label>Seu WhatsApp</label><input id="su-phone" type="tel" autocomplete="tel" placeholder="Ex.: 18999999999" />
+    <label>Nome da barbearia</label><input id="su-shop" type="text" maxlength="80" placeholder="Ex.: Barbearia do João" />
+    <label>Cidade</label><input id="su-city" type="text" maxlength="80" placeholder="Ex.: Floresta do Sul" />
+    <label>Seu nome</label><input id="su-name" type="text" maxlength="80" autocomplete="name" placeholder="Ex.: João Silva" />
+    <label>Seu WhatsApp</label><input id="su-phone" type="tel" maxlength="20" autocomplete="tel" placeholder="Ex.: 18999999999" />
     <label>E-mail (login do painel)</label><input id="su-email" type="email" autocomplete="email" placeholder="Ex.: joao@email.com" />
     <label>Senha (mínimo 6 caracteres)</label><input id="su-pass" type="password" autocomplete="new-password" />
     <label>Plano</label><select id="su-plan">
@@ -237,41 +355,49 @@ function renderSignup() {
       <option value="premium"${plan === "premium" ? " selected" : ""}>Premium — R$ 199/mês</option>
     </select>
     <button id="su-go" type="button">Criar barbearia e começar o teste grátis</button>
-    <p class="muted small">Ao criar, você já entra no painel para cadastrar serviços e barbeiros.</p>
+    ${googleButtonHtml}
+    <p class="muted small">Ao criar, você já entra no painel para cadastrar serviços e barbeiros. O link do cliente nasce com o nome da barbearia.</p>
   </div><div id="su-result"></div>`);
+  wireGoogleLogin();
   document.getElementById("su-go").onclick = async () => {
-    const shopName = document.getElementById("su-shop").value.trim();
-    const city = document.getElementById("su-city").value.trim();
-    const ownerName = document.getElementById("su-name").value.trim();
-    const phone = document.getElementById("su-phone").value.trim();
+    const data = {
+      shopName: document.getElementById("su-shop").value.trim(),
+      city: document.getElementById("su-city").value.trim(),
+      ownerName: document.getElementById("su-name").value.trim(),
+      phone: document.getElementById("su-phone").value.trim(),
+      plan: document.getElementById("su-plan").value,
+    };
     const email = document.getElementById("su-email").value.trim();
     const pass = document.getElementById("su-pass").value;
-    const planSel = document.getElementById("su-plan").value;
-    if (shopName.length < 2) return msg("Informe o nome da barbearia.");
-    if (ownerName.length < 2) return msg("Informe o seu nome.");
+    if (data.shopName.length < 2) return msg("Informe o nome da barbearia.");
+    if (data.ownerName.length < 2) return msg("Informe o seu nome.");
     if (!email.includes("@")) return msg("Informe um e-mail válido.");
     if (pass.length < 6) return msg("A senha precisa de ao menos 6 caracteres.");
+    const btn = document.getElementById("su-go"); btn.disabled = true;
     const { data: sign, error: signErr } = await supabase.auth.signUp({ email, password: pass });
-    if (signErr) return msg(esc(signErr.message));
-    let userId = sign.user?.id;
-    if (!userId) {
-      const { data: login, error: loginErr } = await supabase.auth.signInWithPassword({ email, password: pass });
-      if (loginErr) return msg("Conta criada. Confirme o e-mail e entre no painel para continuar.");
-      userId = login.user?.id;
+    if (signErr) { btn.disabled = false; return msg(esc(signErr.message)); }
+    if (!sign.session) {
+      // E-mail confirmation required: keep the shop data and create the
+      // shop automatically at the first login after confirming.
+      localStorage.setItem(PENDING_SHOP_KEY, JSON.stringify(data));
+      btn.disabled = false;
+      document.getElementById("su-result").innerHTML = `<div class="card ok">
+        <h2>Conta criada — confirme o seu e-mail</h2>
+        <p>Enviamos um link de confirmação para <strong>${esc(email)}</strong>.
+        Toque no link e entre no painel: a sua barbearia
+        <strong>${esc(data.shopName)}</strong> é criada automaticamente,
+        sem preencher tudo de novo.</p></div>`;
+      return;
     }
-    const slug = slugify(shopName);
-    const trialEnds = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    const { data: shop, error: shopErr } = await supabase.from("shops").insert({
-      name: shopName, city, booking_slug: slug, plan: planSel,
-      monthly_price_cents: prices[planSel], status: "trial",
-      trial_ends_at: trialEnds, owner_name: ownerName, owner_id: userId, phone, email,
-    }).select("booking_slug").single();
-    if (shopErr) return msg(esc(shopErr.message));
-    const link = bookingLink(shop.booking_slug);
-    document.getElementById("su-result").innerHTML = `<div class="card ok"><h2>Barbearia criada — teste grátis até ${new Date(trialEnds).toLocaleDateString("pt-BR")}</h2>
-      <p>Plano ${esc(names[planSel])}. Seu link de agendamento:</p>
-      <p><code>${esc(link)}</code></p>
-      <p>Entre no painel para cadastrar serviços e barbeiros.</p></div>`;
+    const r = await createShopFromForm(data);
+    btn.disabled = false;
+    if (!r?.ok) return msg(esc(r?.error || "Não foi possível criar a barbearia."));
+    document.getElementById("su-result").innerHTML = `<div class="card ok">
+      <h2>Barbearia criada — teste grátis até ${fmtDate(String(r.trialEndsAt).slice(0,10))}</h2>
+      <p>Plano ${esc(names[r.plan] || r.plan)}. Seu link de agendamento:</p>
+      <p><code>${esc(bookingLink(r.slug))}</code></p>
+      <p>Abrindo o painel para cadastrar serviços e barbeiros…</p></div>`;
+    setTimeout(() => { location.href = panelHref; }, 1200);
   };
 }
 
@@ -281,9 +407,9 @@ function renderPlans() {
   document.getElementById("btn-panel").style.display = "";
   document.getElementById("btn-panel").onclick = () => { location.href = panelHref; };
   const plans = [
-    { name: "Starter", slug: "starter", price: "R$ 49", per: "/mês", features: ["7 dias grátis", "1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Testar 7 dias grátis" },
-    { name: "Pro", slug: "pro", price: "R$ 99", per: "/mês", features: ["7 dias grátis", "Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Testar 7 dias grátis", highlight: true },
-    { name: "Premium", slug: "premium", price: "R$ 199", per: "/mês", features: ["7 dias grátis", "Barbeiros ilimitados", "Tudo do Pro", "Visão do dono com MRR", "Suporte prioritário"], cta: "Testar 7 dias grátis" },
+    { name: "Starter", slug: "starter", price: "R$ 49", per: "/mês", features: ["7 dias grátis", "1 barbeiro", "Agenda online com link de agendamento", "Clientes, serviços e financeiro", "Avaliações dos clientes", "Reserva caindo direto na Agenda"], cta: "Testar 7 dias grátis" },
+    { name: "Pro", slug: "pro", price: "R$ 99", per: "/mês", features: ["7 dias grátis", "Até 3 barbeiros", "Tudo do Starter"], cta: "Testar 7 dias grátis", highlight: true },
+    { name: "Premium", slug: "premium", price: "R$ 199", per: "/mês", features: ["7 dias grátis", "Barbeiros ilimitados", "Tudo do Pro", "Suporte prioritário"], cta: "Testar 7 dias grátis" },
   ];
   show(`<div class="card"><h1>Planos BarberPro</h1>
     <p class="muted">A agenda que se enche sozinha pelo link de agendamento. Escolha o plano da sua barbearia — sem taxa de implantação.</p>
@@ -302,7 +428,7 @@ function renderPlans() {
     <p>${p.features.map((f) => esc(f)).join("<br/>")}</p>
     <a href="?cadastrar&plano=${p.slug}"><button type="button">${esc(p.cta)}</button></a>
   </div>`).join("")}
-  <div class="card"><p class="muted small">Dois horários recuperados por mês pagam qualquer plano. Ao tocar em assinar, você fala com a gente no WhatsApp e a implantação é feita no mesmo dia.</p>
+  <div class="card"><p class="muted small">Dois horários recuperados por mês pagam qualquer plano. Toque em “Testar 7 dias grátis”, crie a sua barbearia na hora e só pague via Pix depois do teste.</p>
   <button id="p-back" type="button" class="ghost">Voltar</button></div>`);
   document.getElementById("p-back").onclick = () => { location.href = panelHref; };
   document.getElementById("pix-copy").onclick = async () => { await navigator.clipboard?.writeText("ananias-matias@hotmail.com"); msg("Chave Pix copiada.", "ok"); };
@@ -323,6 +449,7 @@ async function renderSettings() {
       <label>E-mail</label><input id="p-email" type="email" />
       <label>Senha</label><input id="p-pass" type="password" />
       <button id="p-login" type="button">Entrar</button>
+      ${forgotHtml}
       ${googleButtonHtml}
     </div>`);
     document.getElementById("p-login").onclick = async () => {
@@ -333,22 +460,27 @@ async function renderSettings() {
       if (error) return msg(esc(error.message));
       renderSettings();
     };
-    wireGoogleLogin();
+    wireForgotPassword();
+    wireGoogleLogin(true);
     return;
   }
-  const { data: shops } = await supabase.from("shops").select("*").order("id");
-  if (!shops?.length) {
-    show(`<div class="card"><h1>Nenhuma loja ligada a este login</h1>
-      <p>Ligue a loja ao seu usuário no Supabase (veja o README §3).</p>
-      <a href="${panelHref}"><button type="button" class="ghost">Voltar ao painel</button></a></div>`);
-    return;
+  let { data: shops, error: shopsErr } = await supabase.from("shops").select("*").order("id");
+  if (shopsErr) return networkErrorCard(renderSettings);
+  if (!shops?.length && await resumePendingShop()) {
+    ({ data: shops } = await supabase.from("shops").select("*").order("id"));
   }
+  if (!shops?.length) return renderCreateShopForm(session);
   const shop = shops[0];
+  if (shopBlocked(shop) &&
+      (session.user.email || "").toLowerCase() !== ADMIN_EMAIL) {
+    return blockedShopCard(shop);
+  }
   const link = bookingLink(shop.booking_slug);
   const planNames = { starter: "Starter", pro: "Pro", premium: "Premium" };
   show(`<div class="card"><h1>Configurações</h1>
     <p class="muted">Plano ${esc(planNames[shop.plan] || shop.plan)} · ${esc(shop.status)} · ${BRL(shop.monthly_price_cents)}/mês — <a href="?planos">Ver planos</a></p>
     <p>Link de agendamento: <code>${esc(link)}</code></p>
+    <p class="muted small">Renomear a barbearia não muda o link — ele continua o mesmo para não quebrar o que você já compartilhou.</p>
     <button id="c-copy" type="button">Copiar link</button>
   </div>
   <div class="card"><h2>Dados da loja</h2>
@@ -359,7 +491,7 @@ async function renderSettings() {
   <div class="card"><h2>Horário de funcionamento</h2>
     <label>Abertura</label><input id="c-open" type="time" value="${esc(shop.open_time || "09:00")}" />
     <label>Fechamento</label><input id="c-close" type="time" value="${esc(shop.close_time || "18:00")}" />
-    <p class="muted small">Os horários de agendamento são oferecidos de 30 em 30 minutos dentro desse intervalo, e o último horário é o que permite terminar o serviço até o fechamento.</p>
+    <p class="muted small">Os horários são oferecidos de 30 em 30 minutos a partir da abertura (ex.: abertura 09:15 gera 09:15, 09:45…), e o último horário é o que permite terminar o serviço até o fechamento.</p>
   </div>
   <div class="card"><h2>Pagamento do cliente</h2>
     <label>Chave Pix (e-mail — mostrada ao cliente que escolher Pix)</label><input id="c-pix" type="text" value="${esc(shop.pix_key || "")}" placeholder="Ex.: seu e-mail ou CPF" />
@@ -380,6 +512,7 @@ async function renderSettings() {
     const pixPhone = document.getElementById("c-pix-phone").value.trim().replace(/\D/g, "");
     const card = document.getElementById("c-card").value.trim();
     if (!name) return msg("Informe o nome da barbearia.");
+    if (card && !isHttpsUrl(card)) return msg("O link de pagamento com cartão precisa começar com https://");
     if (!open || !close || open >= close) return msg("Informe abertura e fechamento válidos (abertura antes do fechamento).");
     const { error } = await supabase.from("shops").update({
       name, city, phone, pix_key: pix, pix_key_phone: pixPhone, card_payment_url: card,
@@ -396,37 +529,35 @@ async function renderSettings() {
 async function renderReviews() {
   sub.textContent = "Avaliações";
   document.getElementById("btn-panel").style.display = "none";
-  const rslug = params.get("avaliacoes");
+  const rslug = (params.get("avaliacoes") || "").toLowerCase();
   show(`<div class="card"><p class="muted">Carregando avaliações…</p></div>`);
-  const load = async () => {
-    const { data, error } = await supabase.rpc("get_reviews", { p_slug: rslug });
-    if (error || !data || !data.found) return null;
-    return data;
-  };
-  const data = await load();
-  if (!data) {
-    show(`<div class="card"><h1>Avaliações indisponíveis</h1><p>Não encontramos a loja <code>${esc(rslug)}</code>.</p></div>`);
+  const { data, error } = await supabase.rpc("get_reviews", { p_slug: rslug });
+  if (error) return networkErrorCard(renderReviews);
+  if (!data || !data.found) {
+    show(`<div class="card"><h1>Avaliações indisponíveis</h1><p>${data?.trialExpired
+      ? "O teste grátis desta barbearia acabou e as avaliações estão fechadas."
+      : `Não encontramos a loja <code>${esc(rslug)}</code>.`}</p></div>`);
     return;
   }
   const { shop, services, reviews, averages } = data;
   const stars = (n) => "★".repeat(n) + "☆".repeat(5 - n);
-  const avgFor = (name) => (averages || []).find((a) => a.serviceName === name);
+  const avgFor = (svc) => (averages || []).find((a) => a.serviceId === svc.id || a.serviceName === svc.name);
   let rating = 5;
   show(`<div class="card"><h1>${esc(shop.name)} — ${esc(shop.city)}</h1>
     <p class="muted">Avalie os serviços e deixe um comentário. As avaliações ficam visíveis nesta página.</p>
     <h2>Média por serviço</h2>
-    ${services.map((s) => { const a = avgFor(s.name); return `<p>${esc(s.name)} — ${a ? `${stars(Math.round(Number(a.avg)))} ${String(a.avg).replace(".", ",")} (${a.count} ${Number(a.count) === 1 ? "avaliação" : "avaliações"})` : "sem avaliações ainda"}</p>`; }).join("") || "<p>Sem serviços.</p>"}
+    ${services.map((s) => { const a = avgFor(s); return `<p>${esc(s.name)} — ${a ? `${stars(Math.round(Number(a.avg)))} ${Number(a.avg).toFixed(1).replace(".", ",")} (${a.count} ${Number(a.count) === 1 ? "avaliação" : "avaliações"})` : "sem avaliações ainda"}</p>`; }).join("") || "<p>Sem serviços.</p>"}
     <a href="${esc(bookingLink(shop.slug))}"><button type="button" class="ghost">Agendar horário</button></a>
   </div>
   <div class="card"><h2>Deixe sua avaliação</h2>
-    <label>Seu nome</label><input id="r-name" type="text" autocomplete="name" placeholder="Ex.: Maria Silva" />
-    <label>Serviço</label><select id="r-service">${services.map((s) => `<option value="${esc(s.name)}">${esc(s.name)}</option>`).join("")}</select>
+    <label>Seu nome</label><input id="r-name" type="text" maxlength="80" autocomplete="name" placeholder="Ex.: Maria Silva" />
+    <label>Serviço</label><select id="r-service">${services.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
     <label>Nota</label><div id="r-stars" class="chips">${[1, 2, 3, 4, 5].map((n) => `<button type="button" class="chip" data-n="${n}" aria-pressed="${n === rating}">${n} ★</button>`).join("")}</div>
     <label>Comentário</label><textarea id="r-comment" rows="3" maxlength="500" placeholder="Conte como foi o atendimento..."></textarea>
     <button id="r-send" type="button">Enviar avaliação</button>
   </div>
   <div class="card"><h2>Avaliações (${reviews.length})</h2>
-    ${reviews.map((r) => `<p><strong>${stars(r.rating)}</strong> ${esc(r.serviceName)} — ${esc(r.clientName)} · ${esc(r.date)}${r.comment ? `<br/>${esc(r.comment)}` : ""}</p>`).join("") || "<p>Sem avaliações ainda. Seja o primeiro a avaliar!</p>"}
+    ${reviews.map((r) => `<p><strong>${stars(r.rating)}</strong> ${esc(r.serviceName)} — ${esc(r.clientName)} · ${fmtDate(r.date)}${r.comment ? `<br/>${esc(r.comment)}` : ""}</p>`).join("") || "<p>Sem avaliações ainda. Seja o primeiro a avaliar!</p>"}
   </div>`);
   document.querySelectorAll("#r-stars .chip").forEach((b) => b.onclick = () => {
     rating = Number(b.dataset.n);
@@ -434,13 +565,14 @@ async function renderReviews() {
   });
   document.getElementById("r-send").onclick = async () => {
     const name = document.getElementById("r-name").value.trim();
-    const svcName = document.getElementById("r-service").value;
+    const svcId = Number(document.getElementById("r-service").value);
     const comment = document.getElementById("r-comment").value.trim();
-    const { data: r, error: e } = await supabase.rpc("submit_review", {
-      p_slug: rslug, p_service_name: svcName, p_client_name: name,
+    const { data: r, error: e } = await supabase.rpc("submit_review_v2", {
+      p_slug: rslug, p_service_id: svcId, p_client_name: name,
       p_rating: rating, p_comment: comment,
     });
-    if (e || !r || !r.ok) return msg(esc((r && r.error) || (e && e.message) || "Não foi possível enviar."));
+    if (e) return msg("Sem conexão com o servidor. Verifique a internet e tente de novo.");
+    if (!r || !r.ok) return msg(esc((r && r.error) || "Não foi possível enviar."));
     renderReviews().then(() => msg("Obrigado! Sua avaliação foi publicada.", "ok"));
   };
 }
@@ -457,8 +589,8 @@ async function renderPanel() {
       <label>E-mail</label><input id="p-email" type="email" />
       <label>Senha</label><input id="p-pass" type="password" />
       <button id="p-login" type="button">Entrar</button>
+      ${forgotHtml}
       ${googleButtonHtml}
-      <button id="p-out" type="button" class="ghost">Sair</button>
     </div>`);
     document.getElementById("p-login").onclick = async () => {
       const { error } = await supabase.auth.signInWithPassword({
@@ -468,32 +600,54 @@ async function renderPanel() {
       if (error) return msg(esc(error.message));
       renderPanel();
     };
+    wireForgotPassword();
     wireGoogleLogin();
-    document.getElementById("p-out").onclick = () => supabase.auth.signOut().then(renderPanel);
     return;
   }
-  const { data: shops } = await supabase.from("shops").select("*").order("id");
-  if (!shops?.length) {
-    show(`<div class="card"><h1>Nenhuma loja ligada a este login</h1>
-      <p>Ligue a loja ao seu usuário: no SQL Editor, rode
-      <code>update shops set owner_id = '&lt;seu auth uid&gt;' where booking_slug = 'barberpro-1';</code>
-      (README §3). <button id="p-out2" type="button" class="ghost">Sair</button></p></div>`);
-    document.getElementById("p-out2").onclick = () => supabase.auth.signOut().then(renderPanel);
-    return;
+  let { data: shops, error: shopsErr } = await supabase.from("shops").select("*").order("id");
+  if (shopsErr) return networkErrorCard(renderPanel);
+  if (!shops?.length && await resumePendingShop()) {
+    ({ data: shops } = await supabase.from("shops").select("*").order("id"));
   }
+  if (!shops?.length) return renderCreateShopForm(session);
+  const isAdmin = (session.user.email || "").toLowerCase() === ADMIN_EMAIL;
   const shop = shops[0];
+  if (shopBlocked(shop) && !isAdmin) return blockedShopCard(shop);
   const link = bookingLink(shop.booking_slug);
-  const [svc, brb, appts, clients, txs, allShops, revs] = await Promise.all([
+  const [svc, brb, appts, clients, txs, revs] = await Promise.all([
     supabase.from("services").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("barbers").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("appointments").select("*").eq("shop_id", shop.id).order("date").order("time"),
     supabase.from("clients").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("transactions").select("*").eq("shop_id", shop.id).order("date"),
-    supabase.from("shops").select("monthly_price_cents,status"),
     supabase.from("reviews").select("*").eq("shop_id", shop.id).order("created_at", { ascending: false }),
   ]);
-  const mrr = (allShops.data || []).filter((s) => s.status === "active")
-    .reduce((a, s) => a + (s.monthly_price_cents || 0), 0);
+  if ([svc, brb, appts, clients, txs, revs].some((r) => r.error)) {
+    return networkErrorCard(renderPanel);
+  }
+  // Platform view (admin only): all shops, real MRR, activate/suspend/plan.
+  let adminHtml = "";
+  if (isAdmin) {
+    const { data: adm } = await supabase.rpc("admin_list_shops");
+    if (adm?.ok) {
+      adminHtml = `<div class="card"><h2>Plataforma BarberPro (admin)</h2>
+        <p>MRR (lojas ativas): <strong>${BRL(adm.mrrCents)}</strong> · ${adm.shops.length} loja(s)</p>
+        ${adm.shops.map((x) => `<div>
+          <p><strong>${esc(x.name)}</strong> (${esc(x.slug)}) — ${esc(x.plan)} · ${esc(x.status)} · ${BRL(x.priceCents)}/mês
+          ${x.status === "trial" ? `· teste até ${fmtDate(String(x.trialEndsAt).slice(0,10))}` : ""}<br/>
+          <span class="muted small">${esc(x.email)} · ${esc(x.phone)}</span></p>
+          <label>Plano</label><select id="adm-plan-${x.id}">
+            ${["starter","pro","premium"].map((p) => `<option value="${p}"${x.plan===p?" selected":""}>${p}</option>`).join("")}
+          </select>
+          <label>Status</label><select id="adm-status-${x.id}">
+            ${["trial","active","suspended","cancelled"].map((p) => `<option value="${p}"${x.status===p?" selected":""}>${p}</option>`).join("")}
+          </select>
+          <button type="button" class="adm-save" data-id="${x.id}">Salvar loja</button>
+          <button type="button" class="adm-extend ghost" data-id="${x.id}">+7 dias de teste</button>
+        </div>`).join("")}
+      </div>`;
+    }
+  }
   const revenue = (txs.data || []).filter((t) => t.kind === "receita")
     .reduce((a, t) => a + t.amount_cents, 0);
   const money = (c) => BRL(c);
@@ -506,14 +660,17 @@ async function renderPanel() {
   const barberLimitText = barberLimit === null
     ? `Plano Premium: barbeiros ilimitados — você tem ${barberCount}.`
     : `Plano ${esc(shop.plan)}: limite de ${barberLimit} barbeiro${barberLimit > 1 ? "s" : ""} — você tem ${barberCount}.`;
-  const apptRows = (appts.data || []).map((a) => `<tr><td>${esc(a.date)} ${esc(a.time)}</td>
+  const apptRows = (appts.data || []).map((a) => `<tr><td>${fmtDate(a.date)} ${esc(a.time)}</td>
     <td>${esc(a.client_name)}</td><td>${esc(a.service_name)}</td><td>${esc(a.barber_name)}</td>
     <td>${a.source === "online" ? "Veio do link" : "Painel"}</td><td>${esc(a.status)}</td>
     <td>${a.payment_method === "cartao" ? "Cartão" : "Pix"}</td>
-    <td><button type="button" class="appt-pay" data-id="${a.id}">Confirmar pagamento</button></td></tr>`).join("");
+    <td>${a.status === "agendado"
+      ? `<button type="button" class="appt-pay" data-id="${a.id}">Confirmar pagamento</button>
+         <button type="button" class="appt-cancel ghost" data-id="${a.id}">Cancelar</button>`
+      : ""}</td></tr>`).join("");
   show(`<div class="card"><h1>${esc(shop.name)}</h1>
     <p class="muted">Plano ${esc(shop.plan)} · ${esc(shop.status)} · ${money(shop.monthly_price_cents)}/mês</p>
-    <p>MRR (lojas ativas): <strong>${money(mrr)}</strong> · Receitas lançadas: <strong>${money(revenue)}</strong></p>
+    <p>Receitas lançadas: <strong>${money(revenue)}</strong></p>
     <h2>Link de agendamento</h2>
     <p><code>${esc(link)}</code></p>
     <button id="p-copy" type="button">Copiar link</button>
@@ -522,10 +679,11 @@ async function renderPanel() {
     <a href="?configuracoes"><button type="button" class="ghost">Configurações</button></a>
     <p class="muted small">“Compartilhar no WhatsApp” só abre o compartilhamento — quem agenda é o cliente ao tocar no link da mensagem.</p>
   </div>
+  ${adminHtml}
   <div class="card"><h2>Agenda</h2><div class="tablewrap"><table><tr><th>Data/hora</th><th>Cliente</th><th>Serviço</th><th>Barbeiro</th><th>Origem</th><th>Status</th><th>Forma de pagamento</th><th></th></tr>${apptRows || "<tr><td colspan=8>Sem agendamentos.</td></tr>"}</table></div>
-  <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda.</p></div>
+  <p class="muted small">“Confirmar pagamento” lança a receita do serviço e remove o agendamento da Agenda. “Cancelar” libera o horário para outro cliente.</p></div>
   <div class="card"><h2>Avaliações (${(revs.data || []).length})</h2>
-    ${(revs.data || []).map((r) => `<p><strong>${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</strong> ${esc(r.service_name)} — ${esc(r.client_name)} · ${esc(String(r.created_at).slice(0, 10))}${r.comment ? `<br/>${esc(r.comment)}` : ""} <button type="button" class="rev-del ghost" data-id="${r.id}">Excluir</button></p>`).join("") || "<p>Sem avaliações ainda.</p>"}
+    ${(revs.data || []).map((r) => `<p><strong>${"★".repeat(r.rating)}${"☆".repeat(5 - r.rating)}</strong> ${esc(r.service_name)} — ${esc(r.client_name)} · ${fmtDate(String(r.created_at).slice(0, 10))}${r.comment ? `<br/>${esc(r.comment)}` : ""} <button type="button" class="rev-del ghost" data-id="${r.id}">Excluir</button></p>`).join("") || "<p>Sem avaliações ainda.</p>"}
     <p class="muted small">As avaliações aparecem na página pública de avaliações. Excluir remove a avaliação da página.</p></div>
   <div class="card"><h2>Serviços (${(svc.data || []).length}) · Barbeiros (${(brb.data || []).length}) · Clientes (${(clients.data || []).length})</h2>
     ${(brb.data || []).map((b) => `<p>${esc(b.name)}${b.specialty ? ` — ${esc(b.specialty)}` : ""} <button type="button" class="brb-del ghost" data-id="${b.id}" data-name="${esc(b.name)}">Excluir</button></p>`).join("") || "<p>Sem barbeiros.</p>"}
@@ -577,17 +735,50 @@ async function renderPanel() {
   });
   document.querySelectorAll(".appt-pay").forEach((btn) => {
     btn.onclick = async () => {
+      btn.disabled = true;
+      const { data: r, error } = await supabase.rpc("confirm_payment",
+        { p_appointment_id: Number(btn.dataset.id) });
+      if (error) { btn.disabled = false; return msg("Sem conexão com o servidor. Tente de novo."); }
+      if (!r?.ok) { btn.disabled = false; return msg(esc(r?.error || "Não foi possível confirmar.")); }
+      renderPanel();
+    };
+  });
+  document.querySelectorAll(".appt-cancel").forEach((btn) => {
+    btn.onclick = async () => {
+      if (!confirm("Cancelar este agendamento? O horário volta a ficar livre para o cliente.")) return;
+      btn.disabled = true;
+      const { data: r, error } = await supabase.rpc("cancel_appointment",
+        { p_appointment_id: Number(btn.dataset.id) });
+      if (error) { btn.disabled = false; return msg("Sem conexão com o servidor. Tente de novo."); }
+      if (!r?.ok) { btn.disabled = false; return msg(esc(r?.error || "Não foi possível cancelar.")); }
+      renderPanel();
+    };
+  });
+  document.querySelectorAll(".adm-save").forEach((btn) => {
+    btn.onclick = async () => {
       const id = Number(btn.dataset.id);
-      const appt = (appts.data || []).find((a) => a.id === id);
-      if (!appt) return;
-      const { error: txErr } = await supabase.from("transactions").insert({
-        shop_id: shop.id, kind: "receita",
-        description: `${appt.service_name} — ${appt.client_name} (${appt.barber_name})`,
-        amount_cents: appt.price_cents || 0, date: appt.date,
+      btn.disabled = true;
+      const { data: r, error } = await supabase.rpc("admin_set_shop", {
+        p_shop_id: id,
+        p_plan: document.getElementById(`adm-plan-${id}`).value,
+        p_status: document.getElementById(`adm-status-${id}`).value,
+        p_extend_trial_days: 0,
       });
-      if (txErr) return msg(esc(txErr.message));
-      const { error: delErr } = await supabase.from("appointments").delete().eq("id", id);
-      if (delErr) return msg(esc(delErr.message));
+      if (error || !r?.ok) { btn.disabled = false; return msg(esc(r?.error || "Sem conexão com o servidor.")); }
+      renderPanel();
+    };
+  });
+  document.querySelectorAll(".adm-extend").forEach((btn) => {
+    btn.onclick = async () => {
+      const id = Number(btn.dataset.id);
+      btn.disabled = true;
+      const { data: r, error } = await supabase.rpc("admin_set_shop", {
+        p_shop_id: id,
+        p_plan: document.getElementById(`adm-plan-${id}`).value,
+        p_status: "trial",
+        p_extend_trial_days: 7,
+      });
+      if (error || !r?.ok) { btn.disabled = false; return msg(esc(r?.error || "Sem conexão com o servidor.")); }
       renderPanel();
     };
   });
@@ -628,6 +819,9 @@ async function renderPanel() {
 }
 
 // ------------------------------------------------------------------- boot ---
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register(panelHref + "sw.js").catch(() => {});
+}
 if (initClient()) {
   if (params.has("cadastrar")) renderSignup();
   else if (params.has("planos")) renderPlans();

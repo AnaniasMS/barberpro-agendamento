@@ -8,9 +8,11 @@
     // Pin relative assets (styles.css, config.js, app.js, icons) to the
     // app root so they resolve with or without a trailing slash on /<slug>.
     (function () {
+      // App root: known deploy subpaths keep assets pinned; on a custom
+      // domain the app is at "/" and /<slug> still resolves assets there.
       var seg = location.pathname.split("/").filter(Boolean);
-      var base = seg[0] === "barberpro-agendamento" ? "/barberpro-agendamento/"
-        : seg[0] === "frontend" ? "/frontend/" : "/";
+      var base = (seg[0] === "barberpro-agendamento" || seg[0] === "frontend")
+        ? "/" + seg[0] + "/" : "/";
       document.write('<base href="' + base + '">');
     })();
   </script>
@@ -23,7 +25,7 @@
   <link rel="stylesheet" href="styles.css" />
   <script src="config.js"></script>
   <script type="importmap">
-    { "imports": { "@supabase/supabase-js": "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm" } }
+    { "imports": { "@supabase/supabase-js": "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/+esm" } }
   </script>
 </head>
 <body>
