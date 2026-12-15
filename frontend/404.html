@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script>
+    // Short client link /<slug> is served by 404.html (copy of this file).
+    // Pin relative assets (styles.css, config.js, app.js, icons) to the
+    // app root so they resolve with or without a trailing slash on /<slug>.
+    (function () {
+      var seg = location.pathname.split("/").filter(Boolean);
+      var base = seg[0] === "barberpro-agendamento" ? "/barberpro-agendamento/"
+        : seg[0] === "frontend" ? "/frontend/" : "/";
+      document.write('<base href="' + base + '">');
+    })();
+  </script>
+  <meta name="theme-color" content="#111827" />
+  <meta name="description" content="BarberPro — agende online na sua barbearia." />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="icon-192.png" />
+  <link rel="apple-touch-icon" href="icon-192.png" />
+  <title>BarberPro — Agendamento e Painel</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="config.js"></script>
+  <script type="importmap">
+    { "imports": { "@supabase/supabase-js": "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm" } }
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <strong>BarberPro</strong>
+    <span id="topbar-sub">Painel da barbearia</span>
+    <button id="btn-panel" class="linkbtn" type="button">Painel</button>
+  </header>
+  <main id="app" class="wrap">
+    <p class="muted">Carregando…</p>
+  </main>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

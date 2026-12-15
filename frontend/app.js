@@ -1,7 +1,9 @@
 // BarberPro — standalone frontend (static hosting + Supabase)
 // Routes:
-//   ?agendar=<slug>   public booking page (anonymous, via RPCs only)
-//   (no query)        owner panel (Supabase Auth email/password)
+//   /<slug>           public booking page, short link (slug = shop name)
+//   ?agendar=<slug>   same page, legacy link (still works)
+//   #agendar/<slug>   same page, legacy hash link (still works)
+//   (no query)        owner panel (Supabase Auth email/password or Google)
 import { createClient } from "@supabase/supabase-js";
 
 const cfg = window.BARBERPRO_CONFIG || {};
@@ -12,7 +14,42 @@ let supabase = null;
 const BRL = (cents) => (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const params = new URLSearchParams(location.search);
-const slug = params.get("agendar") || (location.hash.match(/#agendar\/([\w-]+)/) || [])[1] || null;
+
+// Short client link: <base>/<slug>, slug from the shop name at signup
+// (e.g. https://ananiasms.github.io/barberpro-agendamento/barberpro).
+// GitHub Pages serves 404.html (a copy of index.html) for /<slug>, and
+// the segment after the app base path is read here as the shop slug.
+const canonicalBase = (cfg.CANONICAL_BASE || "").replace(/\/$/, "");
+let canonicalUrl = null;
+try { canonicalUrl = canonicalBase ? new URL(canonicalBase) : null; } catch { canonicalUrl = null; }
+const onCanonicalOrigin = !!canonicalUrl && location.origin === canonicalUrl.origin;
+const appBasePath = onCanonicalOrigin ? canonicalUrl.pathname.replace(/\/$/, "") : "";
+const RESERVED_SEGMENTS = new Set(["planos", "cadastrar", "configuracoes",
+  "avaliacoes", "agendar", "frontend", "index.html", "404.html"]);
+function slugFromPath() {
+  let rest = location.pathname;
+  if (appBasePath) {
+    if (rest !== appBasePath && !rest.startsWith(appBasePath + "/")) return null;
+    rest = rest.slice(appBasePath.length);
+  }
+  const segments = rest.split("/").filter(Boolean);
+  // On the canonical origin the app lives under appBasePath, so one extra
+  // segment is the slug. Elsewhere (custom domain / local) the app is at
+  // the root, so a single segment is the slug.
+  if (segments.length !== 1) return null;
+  let seg = segments[0];
+  try { seg = decodeURIComponent(seg); } catch { return null; }
+  if (!/^[\w-]+$/.test(seg) || RESERVED_SEGMENTS.has(seg.toLowerCase())) return null;
+  return seg;
+}
+const slug = params.get("agendar")
+  || (location.hash.match(/#agendar\/([\w-]+)/) || [])[1]
+  || slugFromPath();
+// Shareable short booking link for a shop slug.
+const bookingLink = (shopSlug) =>
+  `${canonicalBase || location.origin}/${encodeURIComponent(shopSlug)}`;
+// App root (owner panel), for "Painel"/"Voltar ao painel" navigation.
+const panelHref = `${appBasePath}/`;
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
 // Working hours for the public page: the shop's open..close time, every 30 min.
@@ -43,6 +80,22 @@ function slotsFor(dateISO, durationMin, taken, openMin = 9 * 60, closeMin = 18 *
 
 function show(html) { app.innerHTML = html; }
 function msg(html, kind = "err") { const d = document.createElement("div"); d.className = kind; d.innerHTML = html; app.prepend(d); }
+
+// Login com Google (OAuth do Supabase). O retorno cai na raiz do site
+// (painel), onde getSession() já pega a sessão criada pelo Google.
+// Requer o provedor Google habilitado no Supabase (Authentication >
+// Providers) e a URL do site na lista de Redirect URLs do projeto.
+const googleButtonHtml = `<p class="muted small">ou</p>
+      <button id="p-google" type="button" class="ghost">Entrar com Google</button>`;
+function wireGoogleLogin() {
+  document.getElementById("p-google").onclick = async () => {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: location.origin + location.pathname },
+    });
+    if (error) return msg(esc(error.message));
+  };
+}
 
 function initClient() {
   if (!cfg.SUPABASE_URL || cfg.SUPABASE_URL.includes("YOUR-PROJECT")) {
@@ -96,7 +149,7 @@ async function renderBooking() {
     </select>
     <button id="f-book" type="button">Confirmar agendamento</button>
     <p class="muted small">A reserva cai na Agenda da loja com o selo “Veio do link” e você é cadastrado automaticamente.</p>
-    <p>Já foi atendido? <a href="?avaliacoes=${esc(slug)}">Avalie os serviços e deixe um comentário</a></p>
+    <p>Já foi atendido? <a href="${esc(bookingLink(slug))}?avaliacoes=${esc(slug)}">Avalie os serviços e deixe um comentário</a></p>
   </div><div id="f-result"></div>`);
 
   const renderTimes = () => {
@@ -147,7 +200,7 @@ async function renderBooking() {
     res.innerHTML = `<div class="card ok"><h2>Agendamento confirmado</h2>
       <p>${esc(r.serviceName)} com ${esc(r.barberName)} — ${esc(r.date)} às ${esc(r.time)}.<br/>
       ${esc(r.shopName)} · ${BRL(r.priceCents)} · ${r.paymentMethod === "cartao" ? "Cartão" : "Pix"}</p>${payBox}
-      <p><a href="?avaliacoes=${esc(slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
+      <p><a href="${esc(bookingLink(slug))}?avaliacoes=${esc(slug)}">Gostou do atendimento? Avalie o serviço</a></p></div>`;
     const copyBtn = document.getElementById("bk-pix-copy");
     if (copyBtn) copyBtn.onclick = async () => { await navigator.clipboard?.writeText(r.pixKey); msg("Chave Pix copiada.", "ok"); };
     const copyPhoneBtn = document.getElementById("bk-pix-phone-copy");
@@ -164,7 +217,7 @@ async function renderBooking() {
 function renderSignup() {
   sub.textContent = "Criar minha barbearia";
   document.getElementById("btn-panel").style.display = "";
-  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  document.getElementById("btn-panel").onclick = () => { location.href = panelHref; };
   const plan = params.get("plano") || "starter";
   const prices = { starter: 4900, pro: 9900, premium: 19900 };
   const names = { starter: "Starter", pro: "Pro", premium: "Premium" };
@@ -214,7 +267,7 @@ function renderSignup() {
       trial_ends_at: trialEnds, owner_name: ownerName, owner_id: userId, phone, email,
     }).select("booking_slug").single();
     if (shopErr) return msg(esc(shopErr.message));
-    const link = `${location.origin}${location.pathname}?agendar=${shop.booking_slug}`;
+    const link = bookingLink(shop.booking_slug);
     document.getElementById("su-result").innerHTML = `<div class="card ok"><h2>Barbearia criada — teste grátis até ${new Date(trialEnds).toLocaleDateString("pt-BR")}</h2>
       <p>Plano ${esc(names[planSel])}. Seu link de agendamento:</p>
       <p><code>${esc(link)}</code></p>
@@ -226,7 +279,7 @@ function renderSignup() {
 function renderPlans() {
   sub.textContent = "Planos";
   document.getElementById("btn-panel").style.display = "";
-  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  document.getElementById("btn-panel").onclick = () => { location.href = panelHref; };
   const plans = [
     { name: "Starter", slug: "starter", price: "R$ 49", per: "/mês", features: ["7 dias grátis", "1 barbeiro", "Agenda online com link de agendamento", "Clientes e serviços", "Reserva caindo direto na Agenda"], cta: "Testar 7 dias grátis" },
     { name: "Pro", slug: "pro", price: "R$ 99", per: "/mês", features: ["7 dias grátis", "Até 3 barbeiros", "Tudo do Starter", "Financeiro e confirmação de pagamento", "Edição de serviços e valores no painel"], cta: "Testar 7 dias grátis", highlight: true },
@@ -251,7 +304,7 @@ function renderPlans() {
   </div>`).join("")}
   <div class="card"><p class="muted small">Dois horários recuperados por mês pagam qualquer plano. Ao tocar em assinar, você fala com a gente no WhatsApp e a implantação é feita no mesmo dia.</p>
   <button id="p-back" type="button" class="ghost">Voltar</button></div>`);
-  document.getElementById("p-back").onclick = () => { location.href = location.pathname; };
+  document.getElementById("p-back").onclick = () => { location.href = panelHref; };
   document.getElementById("pix-copy").onclick = async () => { await navigator.clipboard?.writeText("ananias-matias@hotmail.com"); msg("Chave Pix copiada.", "ok"); };
   document.getElementById("pix-phone-copy").onclick = async () => { await navigator.clipboard?.writeText("18998148364"); msg("Chave Pix (celular) copiada.", "ok"); };
 }
@@ -262,14 +315,15 @@ function renderPlans() {
 async function renderSettings() {
   sub.textContent = "Configurações";
   document.getElementById("btn-panel").style.display = "";
-  document.getElementById("btn-panel").onclick = () => { location.href = location.pathname; };
+  document.getElementById("btn-panel").onclick = () => { location.href = panelHref; };
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) {
     show(`<div class="card"><h1>Entrar para ver as configurações</h1>
-      <p class="muted">Use o e-mail e a senha do painel da barbearia.</p>
+      <p class="muted">Use o e-mail e a senha do painel da barbearia, ou entre com a sua conta do Google.</p>
       <label>E-mail</label><input id="p-email" type="email" />
       <label>Senha</label><input id="p-pass" type="password" />
       <button id="p-login" type="button">Entrar</button>
+      ${googleButtonHtml}
     </div>`);
     document.getElementById("p-login").onclick = async () => {
       const { error } = await supabase.auth.signInWithPassword({
@@ -279,18 +333,18 @@ async function renderSettings() {
       if (error) return msg(esc(error.message));
       renderSettings();
     };
+    wireGoogleLogin();
     return;
   }
   const { data: shops } = await supabase.from("shops").select("*").order("id");
   if (!shops?.length) {
     show(`<div class="card"><h1>Nenhuma loja ligada a este login</h1>
       <p>Ligue a loja ao seu usuário no Supabase (veja o README §3).</p>
-      <a href="${location.pathname}"><button type="button" class="ghost">Voltar ao painel</button></a></div>`);
+      <a href="${panelHref}"><button type="button" class="ghost">Voltar ao painel</button></a></div>`);
     return;
   }
   const shop = shops[0];
-  const base = (cfg.CANONICAL_BASE || "").replace(/\/$/, "");
-  const link = `${base}/?agendar=${shop.booking_slug}`;
+  const link = bookingLink(shop.booking_slug);
   const planNames = { starter: "Starter", pro: "Pro", premium: "Premium" };
   show(`<div class="card"><h1>Configurações</h1>
     <p class="muted">Plano ${esc(planNames[shop.plan] || shop.plan)} · ${esc(shop.status)} · ${BRL(shop.monthly_price_cents)}/mês — <a href="?planos">Ver planos</a></p>
@@ -314,7 +368,7 @@ async function renderSettings() {
     <p class="muted small">Sem link de cartão configurado, o cliente que escolher Cartão vê “pague com cartão na maquininha da barbearia”.</p>
   </div>
   <button id="c-save" type="button">Salvar configurações</button>
-  <a href="${location.pathname}"><button type="button" class="ghost">Voltar ao painel</button></a>`);
+  <a href="${panelHref}"><button type="button" class="ghost">Voltar ao painel</button></a>`);
   document.getElementById("c-copy").onclick = async () => { await navigator.clipboard?.writeText(link); msg("Link copiado.", "ok"); };
   document.getElementById("c-save").onclick = async () => {
     const name = document.getElementById("c-name").value.trim();
@@ -362,7 +416,7 @@ async function renderReviews() {
     <p class="muted">Avalie os serviços e deixe um comentário. As avaliações ficam visíveis nesta página.</p>
     <h2>Média por serviço</h2>
     ${services.map((s) => { const a = avgFor(s.name); return `<p>${esc(s.name)} — ${a ? `${stars(Math.round(Number(a.avg)))} ${String(a.avg).replace(".", ",")} (${a.count} ${Number(a.count) === 1 ? "avaliação" : "avaliações"})` : "sem avaliações ainda"}</p>`; }).join("") || "<p>Sem serviços.</p>"}
-    <a href="?agendar=${esc(shop.slug)}"><button type="button" class="ghost">Agendar horário</button></a>
+    <a href="${esc(bookingLink(shop.slug))}"><button type="button" class="ghost">Agendar horário</button></a>
   </div>
   <div class="card"><h2>Deixe sua avaliação</h2>
     <label>Seu nome</label><input id="r-name" type="text" autocomplete="name" placeholder="Ex.: Maria Silva" />
@@ -399,10 +453,11 @@ async function renderPanel() {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) {
     show(`<div class="card"><h1>Entrar no painel</h1>
-      <p class="muted">Use o e-mail e a senha criados em Supabase &gt; Authentication &gt; Users (veja o README §3).</p>
+      <p class="muted">Use o e-mail e a senha do painel, ou entre com a sua conta do Google.</p>
       <label>E-mail</label><input id="p-email" type="email" />
       <label>Senha</label><input id="p-pass" type="password" />
       <button id="p-login" type="button">Entrar</button>
+      ${googleButtonHtml}
       <button id="p-out" type="button" class="ghost">Sair</button>
     </div>`);
     document.getElementById("p-login").onclick = async () => {
@@ -413,6 +468,7 @@ async function renderPanel() {
       if (error) return msg(esc(error.message));
       renderPanel();
     };
+    wireGoogleLogin();
     document.getElementById("p-out").onclick = () => supabase.auth.signOut().then(renderPanel);
     return;
   }
@@ -426,8 +482,7 @@ async function renderPanel() {
     return;
   }
   const shop = shops[0];
-  const base = (cfg.CANONICAL_BASE || "").replace(/\/$/, "");
-  const link = `${base}/?agendar=${shop.booking_slug}`;
+  const link = bookingLink(shop.booking_slug);
   const [svc, brb, appts, clients, txs, allShops, revs] = await Promise.all([
     supabase.from("services").select("*").eq("shop_id", shop.id).order("id"),
     supabase.from("barbers").select("*").eq("shop_id", shop.id).order("id"),

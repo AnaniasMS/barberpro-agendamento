@@ -3,6 +3,17 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <script>
+    // Short client link /<slug> is served by 404.html (copy of this file).
+    // Pin relative assets (styles.css, config.js, app.js, icons) to the
+    // app root so they resolve with or without a trailing slash on /<slug>.
+    (function () {
+      var seg = location.pathname.split("/").filter(Boolean);
+      var base = seg[0] === "barberpro-agendamento" ? "/barberpro-agendamento/"
+        : seg[0] === "frontend" ? "/frontend/" : "/";
+      document.write('<base href="' + base + '">');
+    })();
+  </script>
   <meta name="theme-color" content="#111827" />
   <meta name="description" content="BarberPro — agende online na sua barbearia." />
   <link rel="manifest" href="manifest.webmanifest" />
