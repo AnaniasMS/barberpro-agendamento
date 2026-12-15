@@ -50,6 +50,58 @@ const slug = (params.get("agendar") || "").toLowerCase()
 // Shareable short booking link for a shop slug.
 const bookingLink = (shopSlug) =>
   `${canonicalBase || location.origin}/${encodeURIComponent(shopSlug)}`;
+// Same slugify as the server (slugify_shop + create_shop in Supabase):
+// accents stripped, lowercase, hyphens, max 40 chars, reserved words get
+// "-barbearia"; on collision the server appends -2, -3…
+const slugifyShop = (name) => {
+  let s = String(name || "")
+    .replace(/[áàâãä]/gi, "a").replace(/[éèêë]/gi, "e")
+    .replace(/[íìîï]/gi, "i").replace(/[óòôõö]/gi, "o")
+    .replace(/[úùûü]/gi, "u").replace(/ç/gi, "c").replace(/ñ/gi, "n")
+    .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+    || "minha-barbearia";
+  s = s.slice(0, 40);
+  if (["planos", "cadastrar", "configuracoes", "avaliacoes", "agendar",
+    "frontend", "index", "404", "painel", "login"].includes(s)) s += "-barbearia";
+  return s;
+};
+// Live preview of the short client link under the shop-name field.
+const linkPreviewHtml = `<p class="muted small" id="su-link-preview"></p>`;
+function wireLinkPreview() {
+  const input = document.getElementById("su-shop");
+  const out = document.getElementById("su-link-preview");
+  if (!input || !out) return;
+  const update = () => {
+    const name = input.value.trim();
+    if (name.length < 2) { out.innerHTML = ""; return; }
+    const link = bookingLink(slugifyShop(name)).replace(/^https?:\/\//, "");
+    out.innerHTML = `Link do cliente: <strong>${esc(link)}</strong><br>` +
+      `Se já existir uma barbearia com esse nome, o link ganha -2 no final.`;
+  };
+  input.addEventListener("input", update);
+  update();
+}
+// Success card after signup (e-mail or Google): short link highlighted
+// with copy + WhatsApp share, then a button into the panel.
+function shopCreatedHtml(r, names) {
+  const link = bookingLink(r.slug);
+  return `<div class="card ok">
+    <h2>Barbearia criada — teste grátis até ${fmtDate(String(r.trialEndsAt).slice(0,10))}</h2>
+    <p>Plano ${esc(names[r.plan] || r.plan)}. Este é o link curto da sua barbearia,
+    com o nome dela — mande para os clientes agendarem:</p>
+    <p style="font-size:1.15em"><strong><code>${esc(link.replace(/^https?:\/\//, ""))}</code></strong></p>
+    <button id="su-copy" type="button">Copiar link</button>
+    <a href="https://wa.me/?text=${encodeURIComponent("Agende seu horário online: " + link)}" target="_blank" rel="noopener"><button type="button" class="ghost">Compartilhar no WhatsApp</button></a>
+    <a href="${panelHref}"><button type="button" class="ghost">Abrir o painel</button></a>
+    <p class="muted small">No painel você cadastra serviços e barbeiros para o link começar a receber agendamentos.</p></div>`;
+}
+function wireShopCreated(r) {
+  const btn = document.getElementById("su-copy");
+  if (btn) btn.onclick = async () => {
+    await navigator.clipboard?.writeText(bookingLink(r.slug));
+    msg("Link copiado.", "ok");
+  };
+}
 // App root (owner panel), for "Painel"/"Voltar ao painel" navigation.
 const panelHref = `${appBasePath}/`;
 // "Today" in the shop's timezone (America/Sao_Paulo), not UTC: after 21h
@@ -299,6 +351,7 @@ function renderCreateShopForm(session) {
     <p class="muted">Você já entrou com ${esc(session.user.email || "sua conta")}.
     Preencha os dados da barbearia para começar o teste grátis.</p>
     <label>Nome da barbearia</label><input id="su-shop" type="text" maxlength="80" placeholder="Ex.: Barbearia do João" />
+    ${linkPreviewHtml}
     <label>Cidade</label><input id="su-city" type="text" maxlength="80" placeholder="Ex.: Floresta do Sul" />
     <label>Seu nome</label><input id="su-name" type="text" maxlength="80" autocomplete="name" placeholder="Ex.: João Silva" />
     <label>Seu WhatsApp</label><input id="su-phone" type="tel" maxlength="20" autocomplete="tel" placeholder="Ex.: 18999999999" />
@@ -310,6 +363,7 @@ function renderCreateShopForm(session) {
     <button id="su-go" type="button">Criar barbearia e começar o teste grátis</button>
     <button id="su-out" type="button" class="ghost">Sair</button>
   </div><div id="su-result"></div>`);
+  wireLinkPreview();
   document.getElementById("su-out").onclick = () => supabase.auth.signOut().then(renderPanel);
   document.getElementById("su-go").onclick = async () => {
     const data = {
@@ -325,12 +379,9 @@ function renderCreateShopForm(session) {
     const r = await createShopFromForm(data);
     btn.disabled = false;
     if (!r?.ok) return msg(esc(r?.error || "Não foi possível criar a barbearia."));
-    document.getElementById("su-result").innerHTML = `<div class="card ok">
-      <h2>Barbearia criada — teste grátis até ${fmtDate(String(r.trialEndsAt).slice(0,10))}</h2>
-      <p>Plano ${esc(names[r.plan] || r.plan)}. Seu link de agendamento:</p>
-      <p><code>${esc(bookingLink(r.slug))}</code></p>
-      <p>Abrindo o painel para cadastrar serviços e barbeiros…</p></div>`;
-    setTimeout(() => { location.href = panelHref; }, 1200);
+    document.getElementById("su-result").innerHTML = shopCreatedHtml(r, names);
+    wireShopCreated(r);
+    document.getElementById("su-result").scrollIntoView({ behavior: "smooth" });
   };
 }
 async function renderSignup() {
@@ -344,6 +395,7 @@ async function renderSignup() {
   show(`<div class="card"><h1>Criar minha barbearia — 7 dias grátis</h1>
     <p class="muted">Preencha os dados e comece o teste grátis agora. Depois dos 7 dias, pague via Pix para manter a barbearia ativa.</p>
     <label>Nome da barbearia</label><input id="su-shop" type="text" maxlength="80" placeholder="Ex.: Barbearia do João" />
+    ${linkPreviewHtml}
     <label>Cidade</label><input id="su-city" type="text" maxlength="80" placeholder="Ex.: Floresta do Sul" />
     <label>Seu nome</label><input id="su-name" type="text" maxlength="80" autocomplete="name" placeholder="Ex.: João Silva" />
     <label>Seu WhatsApp</label><input id="su-phone" type="tel" maxlength="20" autocomplete="tel" placeholder="Ex.: 18999999999" />
@@ -359,6 +411,7 @@ async function renderSignup() {
     <p class="muted small">Ao criar, você já entra no painel para cadastrar serviços e barbeiros. O link do cliente nasce com o nome da barbearia.</p>
   </div><div id="su-result"></div>`);
   wireGoogleLogin();
+  wireLinkPreview();
   document.getElementById("su-go").onclick = async () => {
     const data = {
       shopName: document.getElementById("su-shop").value.trim(),
@@ -392,12 +445,9 @@ async function renderSignup() {
     const r = await createShopFromForm(data);
     btn.disabled = false;
     if (!r?.ok) return msg(esc(r?.error || "Não foi possível criar a barbearia."));
-    document.getElementById("su-result").innerHTML = `<div class="card ok">
-      <h2>Barbearia criada — teste grátis até ${fmtDate(String(r.trialEndsAt).slice(0,10))}</h2>
-      <p>Plano ${esc(names[r.plan] || r.plan)}. Seu link de agendamento:</p>
-      <p><code>${esc(bookingLink(r.slug))}</code></p>
-      <p>Abrindo o painel para cadastrar serviços e barbeiros…</p></div>`;
-    setTimeout(() => { location.href = panelHref; }, 1200);
+    document.getElementById("su-result").innerHTML = shopCreatedHtml(r, names);
+    wireShopCreated(r);
+    document.getElementById("su-result").scrollIntoView({ behavior: "smooth" });
   };
 }
 
