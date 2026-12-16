@@ -899,3 +899,32 @@ if (initClient()) {
   else if (slug) renderBooking();
   else renderPanel();
 }
+
+// ------------------------------------------------------- instalar o app --
+(function () {
+  var deferredPrompt = null;
+  var standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
+  if (standalone) return;
+  function showInstallButton() {
+    if (document.getElementById("bp-install")) return;
+    var btn = document.createElement("button");
+    btn.id = "bp-install";
+    btn.textContent = "📲 Instalar o BarberPro";
+    btn.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:9999;background:#c9a227;color:#111827;border:0;border-radius:999px;padding:12px 18px;font-weight:700;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.35);cursor:pointer";
+    btn.onclick = function () {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      deferredPrompt.userChoice.then(function () { deferredPrompt = null; btn.remove(); });
+    };
+    document.body.appendChild(btn);
+  }
+  window.addEventListener("beforeinstallprompt", function (e) {
+    e.preventDefault();
+    deferredPrompt = e;
+    showInstallButton();
+  });
+  window.addEventListener("appinstalled", function () {
+    var b = document.getElementById("bp-install");
+    if (b) b.remove();
+  });
+})();

@@ -1,7 +1,7 @@
 // BarberPro service worker: network-first for pages/API-adjacent requests,
 // cache-first fallback for the app shell so install/open works offline.
 // Never caches Supabase API responses (different origin, skipped below).
-const CACHE = "barberpro-v1";
+const CACHE = "barberpro-v2";
 const SHELL = ["./", "index.html", "styles.css", "config.js", "app.js",
   "manifest.webmanifest", "icon-192.png", "icon-512.png"];
 self.addEventListener("install", (e) => {
